@@ -5,6 +5,8 @@ use std::sync::{Mutex, Once, OnceLock};
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use sts_core::i18n;
+use sts_core::types::UiLanguage;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
 
@@ -252,10 +254,10 @@ impl HotkeyRegistrationReport {
         self.registered.len()
     }
 
-    /// Formats a Vietnamese warning message listing conflicted shortcuts, or `None` when all
+    /// Formats a localized warning message listing conflicted shortcuts, or `None` when all
     /// bindings succeeded.
     #[must_use]
-    pub fn warning_summary_vi(&self) -> Option<String> {
+    pub fn warning_summary(&self, lang: UiLanguage) -> Option<String> {
         if self.failed.is_empty() {
             return None;
         }
@@ -264,17 +266,28 @@ impl HotkeyRegistrationReport {
             .iter()
             .map(|item| {
                 let label = match item.action {
-                    HotkeyAction::SquareToSearch => "Square to Search",
-                    HotkeyAction::ToggleLiveTranslate => "Live Translate",
-                    HotkeyAction::ToggleLiveVisibility => "Ẩn/hiện Live Overlay",
+                    HotkeyAction::SquareToSearch => i18n::hotkey_label_square_to_search(lang),
+                    HotkeyAction::ToggleLiveTranslate => i18n::hotkey_label_toggle_live(lang),
+                    HotkeyAction::ToggleLiveVisibility => {
+                        i18n::hotkey_label_toggle_visibility(lang)
+                    }
                 };
                 format!("{} ({label})", item.spec)
             })
             .collect();
         Some(format!(
-            "Phím tắt bị xung đột hoặc không hợp lệ: {}; các phím tắt còn lại vẫn hoạt động. Đổi phím trong Settings → Chung.",
-            details.join(", ")
+            "{}{}{}",
+            i18n::hotkey_warning_prefix(lang),
+            details.join(", "),
+            i18n::hotkey_warning_suffix(lang),
         ))
+    }
+
+    /// Formats a Vietnamese warning message listing conflicted shortcuts, or `None` when all
+    /// bindings succeeded.
+    #[must_use]
+    pub fn warning_summary_vi(&self) -> Option<String> {
+        self.warning_summary(UiLanguage::Vietnamese)
     }
 }
 
@@ -727,5 +740,56 @@ mod tests {
         assert!(report.is_complete());
         assert!(report.failed.is_empty());
         assert_eq!(report.warning_summary_vi(), None);
+        assert_eq!(
+            report.warning_summary(sts_core::types::UiLanguage::English),
+            None
+        );
+    }
+
+    #[test]
+    fn warning_summary_supports_english_and_vietnamese() -> Result<(), PlatformError> {
+        use sts_core::types::UiLanguage;
+
+        let conflicted = parse_hotkey_binding("Ctrl+Shift+H")?;
+        let bindings = vec![
+            HotkeyBinding::new(HotkeyAction::SquareToSearch, "Ctrl+Shift+S"),
+            HotkeyBinding::new(HotkeyAction::ToggleLiveTranslate, "Ctrl+Shift+T"),
+            HotkeyBinding::new(HotkeyAction::ToggleLiveVisibility, "Ctrl+Shift+H"),
+        ];
+
+        let (_pairs, report) = register_bindings_independently(&bindings, |hotkey| {
+            if hotkey.id() == conflicted.id() {
+                Err(String::from("HotKey already registered"))
+            } else {
+                Ok(())
+            }
+        });
+
+        let vi = match report.warning_summary(UiLanguage::Vietnamese) {
+            Some(msg) => msg,
+            None => {
+                return Err(PlatformError::HotkeyFailed(String::from(
+                    "expected Vietnamese warning summary",
+                )));
+            }
+        };
+        let en = match report.warning_summary(UiLanguage::English) {
+            Some(msg) => msg,
+            None => {
+                return Err(PlatformError::HotkeyFailed(String::from(
+                    "expected English warning summary",
+                )));
+            }
+        };
+
+        assert_eq!(report.warning_summary_vi().as_deref(), Some(vi.as_str()));
+        assert!(vi.contains("Ctrl+Shift+H"));
+        assert!(vi.contains("Ẩn/hiện Live Overlay"));
+        assert!(vi.contains("Settings → Chung"));
+        assert!(en.contains("Ctrl+Shift+H"));
+        assert!(en.contains("Show/Hide Live Overlay"));
+        assert!(en.contains("Settings → General"));
+        assert_ne!(vi, en);
+        Ok(())
     }
 }

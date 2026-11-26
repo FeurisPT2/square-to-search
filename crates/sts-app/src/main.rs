@@ -180,6 +180,7 @@ fn spawn_tray_forwarder(cmd_tx: UnboundedSender<AppCommand>) -> Option<TrayServi
                 while let Some(tray_cmd) = tray_rx.recv().await {
                     tracing::info!(?tray_cmd, "received system tray command");
                     let mapped = match tray_cmd {
+                        TrayCommand::OpenMainWindow => AppCommand::OpenSettingsTab(0),
                         TrayCommand::SquareToSearch => AppCommand::TriggerSquareToSearch,
                         TrayCommand::ToggleLiveTranslate => AppCommand::ToggleLiveTranslate,
                         TrayCommand::OpenSettings => AppCommand::OpenSettingsTab(0),

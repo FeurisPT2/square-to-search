@@ -2,6 +2,7 @@
 //! capture, native overlay window styling, OS clipboard, global hotkeys, and system tray
 //! integration.
 
+pub mod autostart;
 pub mod capture;
 pub mod clipboard;
 pub mod display_env;
@@ -12,6 +13,7 @@ pub mod secrets;
 pub mod tray;
 pub mod wayland;
 
+pub use autostart::sync_autostart;
 pub use capture::{ScreenCapturer, WindowGeometry, XcapCapturer, crop_frame};
 pub use clipboard::{ArboardClipboard, ClipboardService};
 pub use display_env::{
@@ -21,7 +23,7 @@ pub use hotkeys::{
     GlobalHotkeyService, HotkeyAction, HotkeyBinding, HotkeyBindingFailure, HotkeyManager,
     HotkeyRegistrationReport, parse_hotkey_binding,
 };
-pub use instance::SingleInstanceGuard;
+pub use instance::{SingleInstanceGuard, notify_existing_instance};
 pub use overlay::{
     EffectiveLiveMode, NativeOverlayConfigurator, OverlayStyle, OverlayWindowConfigurator,
     is_rect_fullscreen_or_maximized, resolve_effective_live_mode,
@@ -104,4 +106,8 @@ pub enum PlatformError {
     /// Single-instance advisory lock initialization or acquisition failed.
     #[error("single-instance lock failed: {0}")]
     SingleInstanceFailed(String),
+
+    /// OS startup autostart synchronization failed.
+    #[error("autostart configuration failed: {0}")]
+    AutostartFailed(String),
 }

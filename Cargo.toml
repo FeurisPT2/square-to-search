@@ -24,7 +24,7 @@ sts-search = { path = "crates/sts-search" }
 slint = { version = "1.19.0", features = ["raw-window-handle-06", "unstable-winit-030"] }
 slint-build = "1.19.0"
 raw-window-handle = "0.6.2"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 x11rb = { version = "0.13.2", features = ["shape"] }
 oar-ocr = "0.11.0"
 xcap = "0.9.10"
