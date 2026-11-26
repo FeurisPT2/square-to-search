@@ -1,6 +1,7 @@
 //! Core domain types, HiDPI geometry math, TOML configuration store, LRU translation cache,
 //! live frame-diff/debounce tracking, and speech-bubble clustering for `square-to-search`.
 
+pub mod backdrop;
 pub mod bubbles;
 pub mod cache;
 pub mod config;
@@ -10,6 +11,10 @@ pub mod live;
 pub mod types;
 
 use std::path::PathBuf;
+
+pub use backdrop::{
+    BackdropPatch, ExtractedMasks, extract_text_masks, render_blur_patch, render_erase_patch,
+};
 
 pub use bubbles::{
     ClusterConfig, cluster_ocr_lines, cluster_ocr_lines_with_config, compute_fitted_font_size,
