@@ -1,30 +1,44 @@
 //! Continuous Live Translate background capture, frame-diff/debounce, OCR, speech-bubble
-//! clustering, batched translation, and adaptive typography pipeline.
+//! clustering, incremental bubble caching, CPU backdrop inpaint/blur, adaptive typography,
+//! and optional single-pass Vision AI OCR pipeline.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use sts_core::backdrop::{
+    BackdropPatch, extract_text_masks, render_blur_patch, render_erase_patch,
+};
 use sts_core::bubbles::{
     cluster_ocr_lines, compute_fitted_font_size, contrasting_text_color, sample_bubble_background,
 };
-use sts_core::config::AppConfig;
+use sts_core::config::{AppConfig, sanitize_max_ocr_dim};
 use sts_core::geometry::{LogicalRect, MonitorGeometry, PhysicalRect};
+use sts_core::i18n;
 use sts_core::live::{
     DEFAULT_MOTION_THRESHOLD, DEFAULT_SAMPLE_INTERVAL_MS, DebounceDecision, FrameSignature,
     LiveDebounceTracker,
 };
-use sts_core::types::{CaptureFrame, OcrLanguagePack, OcrModelTier, ReadingDirection};
+use sts_core::types::{
+    CaptureFrame, FontStyleClass, LiveBackdropMode, LiveOcrMode, OcrLanguagePack, OcrModelTier,
+    ReadingDirection, TextBlock, UiLanguage,
+};
+use sts_core::typography::{analyze_typography, is_all_caps_text};
+use sts_ocr::OcrError;
 use sts_ocr::engine::OcrEngine;
 use sts_platform::PlatformError;
 use sts_platform::capture::{ScreenCapturer, crop_frame};
-use sts_translate::{TranslateError, TranslateRequest, Translator};
+use sts_translate::vision_ocr::{build_vision_ocr_prompt, parse_vision_ocr_response};
+use sts_translate::{
+    TranslateError, TranslateRequest, Translator, VisionAiProvider, VisionAiRequest,
+};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::state::UiEvent;
+use crate::state::{UiEvent, encode_frame_as_png};
 
 /// Default minimum logical font size (px) when shrinking long Vietnamese translations to fit
 /// narrow vertical manga speech bubbles.
@@ -32,6 +46,15 @@ pub const DEFAULT_MIN_FONT_SIZE: f32 = 9.0;
 
 /// Minimum allowed sampling interval to prevent zero-duration `tokio::time::interval` panics.
 const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Maximum number of per-bubble cached renders retained per Live session.
+const MAX_BUBBLE_CACHE_ENTRIES: usize = 128;
+
+/// FNV-1a 64-bit offset basis used for deterministic crop/key hashing.
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a 64-bit prime multiplier.
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Target screen region or application window continuously monitored by a Live Translate session.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +86,22 @@ pub struct LiveRenderedBlock {
     pub text_rgba: [u8; 4],
     /// Fitted logical font size in pixels.
     pub font_size: f32,
+    /// Optional inpainted (`Erase`) or frosted (`Blur`) backdrop patch in physical pixels.
+    pub backdrop_patch: Option<BackdropPatch>,
+    /// Backdrop rendering mode active when this block was rendered.
+    pub backdrop_mode: LiveBackdropMode,
+    /// Matched visual font style bucket for this block.
+    pub style_class: FontStyleClass,
+    /// OpenType/CSS font weight (`400..=800`).
+    pub weight: u16,
+    /// Whether this block uses italic styling.
+    pub italic: bool,
+    /// Whether a distinct text outline stroke should be drawn behind the main glyphs.
+    pub has_stroke: bool,
+    /// Outline stroke color in RGBA8 (`[0, 0, 0, 0]` when `has_stroke == false`).
+    pub stroke_rgba: [u8; 4],
+    /// Outline stroke offset/width in logical pixels (`0.0` when `has_stroke == false`).
+    pub stroke_width: f32,
 }
 
 /// Runtime parameters governing a continuous Live Translate background loop.
@@ -88,6 +127,16 @@ pub struct LiveLoopConfig {
     pub base_font_size: f32,
     /// Floor logical font size (px) for very long translations in narrow bubbles.
     pub min_font_size: f32,
+    /// Backdrop replacement strategy (`Erase`, `Blur`, or `SolidFill`).
+    pub backdrop_mode: LiveBackdropMode,
+    /// Whether to run automatic font style + fill/stroke matching per bubble.
+    pub auto_match_font: bool,
+    /// OCR acquisition mode (`LocalOcr` or `VisionAi`).
+    pub ocr_mode: LiveOcrMode,
+    /// Maximum longest-edge pixel dimension for OCR / Vision AI downscaling (`640..=2560`).
+    pub max_ocr_dim: u32,
+    /// Active UI language (`Vietnamese` or `English`) for emitted status and error strings.
+    pub ui_language: UiLanguage,
 }
 
 impl LiveLoopConfig {
@@ -121,6 +170,11 @@ impl LiveLoopConfig {
             target_lang,
             base_font_size: base_font,
             min_font_size: DEFAULT_MIN_FONT_SIZE.min(base_font),
+            backdrop_mode: config.live.backdrop_mode,
+            auto_match_font: config.live.auto_match_font,
+            ocr_mode: config.live.ocr_mode,
+            max_ocr_dim: sanitize_max_ocr_dim(config.live.max_ocr_dim),
+            ui_language: config.ui_language,
         }
     }
 }
@@ -133,6 +187,7 @@ impl LiveLoopConfig {
 pub struct LiveSessionHandle {
     paused_tx: watch::Sender<bool>,
     stop_tx: watch::Sender<bool>,
+    render_prefs_tx: watch::Sender<(LiveBackdropMode, bool)>,
     generation: Arc<AtomicU64>,
     in_flight: Arc<Mutex<Option<JoinHandle<()>>>>,
     loop_handle: Option<JoinHandle<()>>,
@@ -148,6 +203,12 @@ impl LiveSessionHandle {
     #[must_use]
     pub fn is_paused(&self) -> bool {
         *self.paused_tx.borrow()
+    }
+
+    /// Updates backdrop mode and automatic font matching immediately, re-rendering the latest
+    /// settled frame without waiting for another capture diff or re-running OCR/translation.
+    pub fn update_render_prefs(&self, backdrop_mode: LiveBackdropMode, auto_match_font: bool) {
+        let _ = self.render_prefs_tx.send((backdrop_mode, auto_match_font));
     }
 
     /// Stops the background capture loop and aborts any in-flight OCR/translation task.
@@ -172,6 +233,207 @@ impl Drop for LiveSessionHandle {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[derive(Debug, Clone)]
+struct CachedBubbleRender {
+    normalized_text: String,
+    translated_text: String,
+    provider_name: String,
+    rendered: LiveRenderedBlock,
+    last_used: u64,
+}
+
+#[derive(Debug, Default)]
+struct BubbleRenderCache {
+    entries: HashMap<u64, CachedBubbleRender>,
+    tick: u64,
+}
+
+impl BubbleRenderCache {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn get(&mut self, key: u64, normalized_text: &str) -> Option<&CachedBubbleRender> {
+        if let Some(entry) = self.entries.get(&key)
+            && entry.normalized_text == normalized_text
+        {
+            self.tick = self.tick.saturating_add(1);
+            let next_tick = self.tick;
+            if let Some(entry_mut) = self.entries.get_mut(&key) {
+                entry_mut.last_used = next_tick;
+            }
+            return self.entries.get(&key);
+        }
+        None
+    }
+
+    fn insert(
+        &mut self,
+        key: u64,
+        normalized_text: String,
+        translated_text: String,
+        provider_name: String,
+        rendered: LiveRenderedBlock,
+    ) {
+        self.tick = self.tick.saturating_add(1);
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= MAX_BUBBLE_CACHE_ENTRIES
+            && let Some((&evict_key, _)) =
+                self.entries.iter().min_by_key(|(_, entry)| entry.last_used)
+        {
+            self.entries.remove(&evict_key);
+        }
+        self.entries.insert(
+            key,
+            CachedBubbleRender {
+                normalized_text,
+                translated_text,
+                provider_name,
+                rendered,
+                last_used: self.tick,
+            },
+        );
+    }
+}
+
+#[derive(Clone)]
+struct SettledPage {
+    frame: CaptureFrame,
+    pairs: Vec<(TextBlock, String)>,
+    cache_provider: String,
+    provider_name: String,
+    vision_fallback_notice: bool,
+}
+
+struct PipelineCompletion {
+    gen_id: u64,
+    sig: FrameSignature,
+    settled: Option<SettledPage>,
+}
+
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash
+}
+
+fn normalize_cache_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+fn compute_crop_signature_64(frame: &CaptureFrame, bbox: PhysicalRect) -> u64 {
+    if frame.width == 0 || frame.height == 0 || bbox.is_empty() {
+        return 0;
+    }
+    if frame.rgba.len() != frame.expected_byte_len()
+        || bbox.x >= frame.width
+        || bbox.y >= frame.height
+    {
+        return 0;
+    }
+
+    let w = bbox.width.min(frame.width - bbox.x);
+    let h = bbox.height.min(frame.height - bbox.y);
+    if w == 0 || h == 0 {
+        return 0;
+    }
+
+    let mut hash = FNV1A_OFFSET_BASIS;
+    hash = fnv1a_update(hash, &w.to_le_bytes());
+    hash = fnv1a_update(hash, &h.to_le_bytes());
+
+    let frame_w = frame.width as usize;
+    for gy in 0..8u32 {
+        let local_y = (((2 * gy + 1) * h) / 16).min(h - 1);
+        let py = (bbox.y + local_y) as usize;
+        let row_offset = py * frame_w;
+        for gx in 0..8u32 {
+            let local_x = (((2 * gx + 1) * w) / 16).min(w - 1);
+            let px = (bbox.x + local_x) as usize;
+            let idx = (row_offset + px) * 4;
+            if let Some([r, g, b, _]) = frame.rgba.get(idx..idx + 4) {
+                let luma =
+                    ((77 * u32::from(*r) + 150 * u32::from(*g) + 29 * u32::from(*b)) >> 8) as u8;
+                hash = fnv1a_update(hash, &[*r >> 3, *g >> 3, *b >> 3, luma >> 3]);
+            }
+        }
+    }
+
+    hash
+}
+
+const fn backdrop_mode_tag(mode: LiveBackdropMode) -> u8 {
+    match mode {
+        LiveBackdropMode::Erase => 0,
+        LiveBackdropMode::Blur => 1,
+        LiveBackdropMode::SolidFill => 2,
+    }
+}
+
+const fn ocr_mode_tag(mode: LiveOcrMode) -> u8 {
+    match mode {
+        LiveOcrMode::LocalOcr => 0,
+        LiveOcrMode::VisionAi => 1,
+    }
+}
+
+fn build_bubble_cache_key(
+    frame: &CaptureFrame,
+    bbox: PhysicalRect,
+    normalized_text: &str,
+    provider_name: &str,
+    config: &LiveLoopConfig,
+    backdrop_mode: LiveBackdropMode,
+    auto_match_font: bool,
+) -> u64 {
+    let crop_sig = compute_crop_signature_64(frame, bbox);
+    let scale = sanitize_scale_factor(frame.scale_factor);
+    let qx = bbox.x >> 2;
+    let qy = bbox.y >> 2;
+    let qw = bbox.width >> 2;
+    let qh = bbox.height >> 2;
+
+    let mut hash = FNV1A_OFFSET_BASIS;
+    hash = fnv1a_update(hash, &qx.to_le_bytes());
+    hash = fnv1a_update(hash, &qy.to_le_bytes());
+    hash = fnv1a_update(hash, &qw.to_le_bytes());
+    hash = fnv1a_update(hash, &qh.to_le_bytes());
+    hash = fnv1a_update(hash, &crop_sig.to_le_bytes());
+    hash = fnv1a_update(hash, normalized_text.as_bytes());
+    hash = fnv1a_update(hash, &[0xff]);
+    hash = fnv1a_update(hash, provider_name.as_bytes());
+    hash = fnv1a_update(hash, &[0xff]);
+    hash = fnv1a_update(hash, config.source_lang.trim().as_bytes());
+    hash = fnv1a_update(hash, &[0xff]);
+    hash = fnv1a_update(hash, config.target_lang.trim().as_bytes());
+    hash = fnv1a_update(
+        hash,
+        &[
+            backdrop_mode_tag(backdrop_mode),
+            u8::from(auto_match_font),
+            ocr_mode_tag(config.ocr_mode),
+        ],
+    );
+    hash = fnv1a_update(hash, &config.base_font_size.to_bits().to_le_bytes());
+    hash = fnv1a_update(hash, &config.min_font_size.to_bits().to_le_bytes());
+    hash = fnv1a_update(hash, &scale.to_bits().to_le_bytes());
+    hash
 }
 
 fn sanitize_motion_threshold(threshold: f32) -> f32 {
@@ -245,13 +507,281 @@ fn capture_target(
     }
 }
 
-/// Spawns the asynchronous continuous Live Translate loop on the current Tokio runtime.
-///
-/// The loop polls `capturer` on `tokio::time::interval(config.sample_interval)` using
-/// `tokio::time::Instant` (supporting deterministic virtual-time tests via `tokio::time::pause()`).
-/// Active scrolling is suppressed via [`LiveDebounceTracker`]; rapid page flips bump a monotonic
-/// [`AtomicU64`] generation guard and abort any stale in-flight OCR/translation task so older pages
-/// can never overwrite newer pages.
+fn format_live_status_text(
+    lang: UiLanguage,
+    block_count: usize,
+    provider_name: &str,
+    vision_fallback_notice: bool,
+) -> String {
+    let base = if block_count == 0 || provider_name.trim().is_empty() {
+        i18n::live_status_blocks(lang, block_count)
+    } else {
+        format!(
+            "{} · {}",
+            i18n::live_status_blocks(lang, block_count),
+            provider_name
+        )
+    };
+    if vision_fallback_notice {
+        format!("{} — {base}", i18n::live_vision_unconfigured_fallback(lang))
+    } else {
+        base
+    }
+}
+
+fn render_single_block(
+    index: usize,
+    frame: &CaptureFrame,
+    block: &TextBlock,
+    translated_text: &str,
+    config: &LiveLoopConfig,
+    backdrop_mode: LiveBackdropMode,
+    auto_match_font: bool,
+) -> LiveRenderedBlock {
+    let scale = sanitize_scale_factor(frame.scale_factor);
+    let logical_rect = LogicalRect {
+        x: block.bbox.x as f32 / scale,
+        y: block.bbox.y as f32 / scale,
+        width: block.bbox.width as f32 / scale,
+        height: block.bbox.height as f32 / scale,
+    };
+    let bg_rgba = sample_bubble_background(frame, block.bbox);
+    let fallback_lines = [block.bbox];
+    let line_rects: &[PhysicalRect] = if block.lines.is_empty() {
+        &fallback_lines
+    } else {
+        &block.lines
+    };
+
+    let (backdrop_patch, masks) = match backdrop_mode {
+        LiveBackdropMode::Erase => match render_erase_patch(frame, line_rects) {
+            Some((patch, masks)) => (Some(patch), Some(masks)),
+            None => (None, None),
+        },
+        LiveBackdropMode::Blur => match render_blur_patch(frame, line_rects, bg_rgba) {
+            Some((patch, masks)) => (Some(patch), Some(masks)),
+            None => (None, None),
+        },
+        LiveBackdropMode::SolidFill => {
+            let masks = if auto_match_font {
+                extract_text_masks(frame, line_rects)
+            } else {
+                None
+            };
+            (None, masks)
+        }
+    };
+
+    let (
+        display_text,
+        text_rgba,
+        style_class,
+        weight,
+        italic,
+        has_stroke,
+        stroke_rgba,
+        stroke_width,
+        preferred_base_font,
+    ) = if auto_match_font {
+        if let Some(masks) = masks.as_ref() {
+            let has_ink = masks.core_mask.iter().any(|&on| on);
+            let all_caps = has_ink && is_all_caps_text(&block.text);
+            let display_text = if all_caps {
+                translated_text.to_uppercase()
+            } else {
+                translated_text.to_owned()
+            };
+            let mut profile = analyze_typography(frame, line_rects, masks, bg_rgba);
+            profile.all_caps_hint = all_caps;
+            let base_px = profile.initial_font_px.max(config.min_font_size);
+            (
+                display_text,
+                profile.text_rgba,
+                profile.style_class,
+                profile.weight,
+                profile.italic,
+                profile.has_stroke,
+                profile.stroke_rgba,
+                profile.stroke_width_px,
+                base_px,
+            )
+        } else {
+            (
+                translated_text.to_owned(),
+                contrasting_text_color(bg_rgba),
+                FontStyleClass::ComicDialogue,
+                600,
+                false,
+                false,
+                [0, 0, 0, 0],
+                0.0,
+                config.base_font_size,
+            )
+        }
+    } else {
+        (
+            translated_text.to_owned(),
+            contrasting_text_color(bg_rgba),
+            FontStyleClass::ComicDialogue,
+            600,
+            false,
+            false,
+            [0, 0, 0, 0],
+            0.0,
+            config.base_font_size,
+        )
+    };
+
+    let font_size = compute_fitted_font_size(
+        &display_text,
+        logical_rect.width,
+        logical_rect.height,
+        preferred_base_font,
+        config.min_font_size,
+    );
+
+    LiveRenderedBlock {
+        index,
+        logical_rect,
+        original_text: block.text.clone(),
+        translated_text: display_text,
+        bg_rgba,
+        text_rgba,
+        font_size,
+        backdrop_patch,
+        backdrop_mode,
+        style_class,
+        weight,
+        italic,
+        has_stroke,
+        stroke_rgba,
+        stroke_width,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pairs_with_cache(
+    frame: &CaptureFrame,
+    pairs: &[(TextBlock, String)],
+    config: &LiveLoopConfig,
+    backdrop_mode: LiveBackdropMode,
+    auto_match_font: bool,
+    cache_provider: &str,
+    display_provider: &str,
+    bubble_cache: &Mutex<BubbleRenderCache>,
+) -> Vec<LiveRenderedBlock> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut rendered = Vec::with_capacity(pairs.len());
+    let mut keys = Vec::with_capacity(pairs.len());
+    {
+        let mut cache = match bubble_cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for (idx, (block, _)) in pairs.iter().enumerate() {
+            let norm = normalize_cache_text(&block.text);
+            let key = build_bubble_cache_key(
+                frame,
+                block.bbox,
+                &norm,
+                cache_provider,
+                config,
+                backdrop_mode,
+                auto_match_font,
+            );
+            let hit = cache.get(key, &norm).map(|entry| {
+                let mut cached_block = entry.rendered.clone();
+                cached_block.index = idx + 1;
+                cached_block
+            });
+            keys.push((key, norm));
+            rendered.push(hit);
+        }
+    }
+
+    let mut to_insert = Vec::new();
+    let mut out = Vec::with_capacity(pairs.len());
+    for (idx, (((block, translated), (key, norm)), hit)) in
+        pairs.iter().zip(keys).zip(rendered).enumerate()
+    {
+        if let Some(hit_block) = hit {
+            out.push(hit_block);
+        } else {
+            let built = render_single_block(
+                idx + 1,
+                frame,
+                block,
+                translated,
+                config,
+                backdrop_mode,
+                auto_match_font,
+            );
+            to_insert.push((key, norm, translated.clone(), built.clone()));
+            out.push(built);
+        }
+    }
+
+    if !to_insert.is_empty() {
+        let mut cache = match bubble_cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for (key, norm, raw_translated, built) in to_insert {
+            cache.insert(
+                key,
+                norm,
+                raw_translated,
+                display_provider.to_owned(),
+                built,
+            );
+        }
+    }
+
+    out
+}
+
+fn encode_vision_png(frame: &CaptureFrame, max_dim: u32) -> Result<Vec<u8>, String> {
+    let limit = sanitize_max_ocr_dim(max_dim);
+    let max_edge = frame.width.max(frame.height);
+    if max_edge <= limit || frame.width == 0 || frame.height == 0 {
+        return encode_frame_as_png(frame);
+    }
+    if frame.rgba.len() != frame.expected_byte_len() {
+        return encode_frame_as_png(frame);
+    }
+
+    let limit_f = f64::from(limit);
+    let max_edge_f = f64::from(max_edge);
+    let new_w = ((f64::from(frame.width) * limit_f) / max_edge_f)
+        .round()
+        .clamp(1.0, limit_f) as u32;
+    let new_h = ((f64::from(frame.height) * limit_f) / max_edge_f)
+        .round()
+        .clamp(1.0, limit_f) as u32;
+
+    let Some(src) = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+        frame.width,
+        frame.height,
+        frame.rgba.as_slice(),
+    ) else {
+        return encode_frame_as_png(frame);
+    };
+    let resized =
+        image::imageops::resize(&src, new_w, new_h, image::imageops::FilterType::Triangle);
+    let scaled = CaptureFrame {
+        width: new_w,
+        height: new_h,
+        scale_factor: frame.scale_factor,
+        rgba: resized.into_raw(),
+    };
+    encode_frame_as_png(&scaled)
+}
+
+/// Spawns the asynchronous continuous Live Translate loop on the current Tokio runtime without
+/// a multimodal Vision AI provider (`LiveOcrMode::VisionAi` will gracefully fall back to local OCR).
 #[must_use]
 pub fn spawn_live_session(
     target: LiveTarget,
@@ -261,13 +791,40 @@ pub fn spawn_live_session(
     translator: Arc<dyn Translator>,
     ui_tx: UnboundedSender<UiEvent>,
 ) -> LiveSessionHandle {
+    spawn_live_session_with_vision(target, config, capturer, ocr, translator, None, ui_tx)
+}
+
+/// Spawns the asynchronous continuous Live Translate loop on the current Tokio runtime with
+/// optional multimodal [`VisionAiProvider`] support for single-pass [`LiveOcrMode::VisionAi`].
+///
+/// The loop polls `capturer` on `tokio::time::interval(config.sample_interval)` using
+/// `tokio::time::Instant` (supporting deterministic virtual-time tests via `tokio::time::pause()`).
+/// Active scrolling is suppressed via [`LiveDebounceTracker`]; rapid page flips bump a monotonic
+/// [`AtomicU64`] generation guard and abort any stale in-flight OCR/translation task so older pages
+/// can never overwrite newer pages.
+#[must_use]
+pub fn spawn_live_session_with_vision(
+    target: LiveTarget,
+    mut config: LiveLoopConfig,
+    capturer: Arc<dyn ScreenCapturer>,
+    ocr: Arc<dyn OcrEngine>,
+    translator: Arc<dyn Translator>,
+    vision_ai: Option<Arc<dyn VisionAiProvider>>,
+    ui_tx: UnboundedSender<UiEvent>,
+) -> LiveSessionHandle {
+    config.max_ocr_dim = sanitize_max_ocr_dim(config.max_ocr_dim);
     let (paused_tx, mut paused_rx) = watch::channel(false);
     let (stop_tx, mut stop_rx) = watch::channel(false);
+    let (render_prefs_tx, mut render_prefs_rx) =
+        watch::channel((config.backdrop_mode, config.auto_match_font));
     let generation = Arc::new(AtomicU64::new(0));
     let in_flight: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let bubble_cache = Arc::new(Mutex::new(BubbleRenderCache::new()));
+    let vision_fallback_notified = Arc::new(AtomicBool::new(false));
 
     let loop_generation = Arc::clone(&generation);
     let loop_in_flight = Arc::clone(&in_flight);
+    let loop_cache = Arc::clone(&bubble_cache);
 
     let loop_handle = tokio::spawn(async move {
         let motion_threshold = sanitize_motion_threshold(config.motion_threshold);
@@ -278,7 +835,8 @@ pub fn spawn_live_session(
 
         let mut tracker = LiveDebounceTracker::new(config.debounce, motion_threshold);
         let mut in_flight_sig: Option<FrameSignature> = None;
-        let (completed_tx, mut completed_rx) = mpsc::unbounded_channel::<(u64, FrameSignature)>();
+        let mut last_settled: Option<SettledPage> = None;
+        let (completed_tx, mut completed_rx) = mpsc::unbounded_channel::<PipelineCompletion>();
 
         loop {
             tokio::select! {
@@ -302,13 +860,47 @@ pub fn spawn_live_session(
                     }
                 }
 
+                changed = render_prefs_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let (backdrop_mode, auto_match_font) = *render_prefs_rx.borrow_and_update();
+                    config.backdrop_mode = backdrop_mode;
+                    config.auto_match_font = auto_match_font;
+                    if let Some(settled) = &last_settled {
+                        let rendered = render_pairs_with_cache(
+                            &settled.frame,
+                            &settled.pairs,
+                            &config,
+                            backdrop_mode,
+                            auto_match_font,
+                            &settled.cache_provider,
+                            &settled.provider_name,
+                            &loop_cache,
+                        );
+                        let status_text = format_live_status_text(
+                            config.ui_language,
+                            rendered.len(),
+                            &settled.provider_name,
+                            settled.vision_fallback_notice,
+                        );
+                        let _ = ui_tx.send(UiEvent::LiveBlocksUpdated {
+                            blocks: rendered,
+                            status_text,
+                        });
+                    }
+                }
+
                 completed = completed_rx.recv() => {
-                    if let Some((done_gen, done_sig)) = completed
-                        && done_gen == loop_generation.load(Ordering::SeqCst)
+                    if let Some(done) = completed
+                        && done.gen_id == loop_generation.load(Ordering::SeqCst)
                     {
-                        tracker.mark_translated(done_sig);
+                        tracker.mark_translated(done.sig);
                         in_flight_sig = None;
                         clear_finished_in_flight(&loop_in_flight);
+                        if let Some(settled) = done.settled {
+                            last_settled = Some(settled);
+                        }
                     }
                 }
 
@@ -354,9 +946,13 @@ pub fn spawn_live_session(
                             let pipeline_gen = Arc::clone(&loop_generation);
                             let pipeline_ocr = Arc::clone(&ocr);
                             let pipeline_translator = Arc::clone(&translator);
+                            let pipeline_vision = vision_ai.clone();
                             let pipeline_ui_tx = ui_tx.clone();
                             let pipeline_done_tx = completed_tx.clone();
                             let pipeline_cfg = config.clone();
+                            let pipeline_cache = Arc::clone(&loop_cache);
+                            let pipeline_prefs_rx = render_prefs_rx.clone();
+                            let pipeline_fallback_flag = Arc::clone(&vision_fallback_notified);
 
                             let task = tokio::spawn(async move {
                                 run_page_pipeline(
@@ -367,6 +963,10 @@ pub fn spawn_live_session(
                                     pipeline_cfg,
                                     pipeline_ocr,
                                     pipeline_translator,
+                                    pipeline_vision,
+                                    pipeline_cache,
+                                    pipeline_prefs_rx,
+                                    pipeline_fallback_flag,
                                     pipeline_ui_tx,
                                     pipeline_done_tx,
                                 )
@@ -385,6 +985,7 @@ pub fn spawn_live_session(
     LiveSessionHandle {
         paused_tx,
         stop_tx,
+        render_prefs_tx,
         generation,
         in_flight,
         loop_handle: Some(loop_handle),
@@ -400,144 +1001,342 @@ async fn run_page_pipeline(
     config: LiveLoopConfig,
     ocr: Arc<dyn OcrEngine>,
     translator: Arc<dyn Translator>,
+    vision_ai: Option<Arc<dyn VisionAiProvider>>,
+    bubble_cache: Arc<Mutex<BubbleRenderCache>>,
+    render_prefs_rx: watch::Receiver<(LiveBackdropMode, bool)>,
+    vision_fallback_notified: Arc<AtomicBool>,
     ui_tx: UnboundedSender<UiEvent>,
-    completed_tx: UnboundedSender<(u64, FrameSignature)>,
+    completed_tx: UnboundedSender<PipelineCompletion>,
 ) {
     if current_gen.load(Ordering::SeqCst) != my_gen {
         return;
     }
 
+    let vision_fallback = matches!(config.ocr_mode, LiveOcrMode::VisionAi) && vision_ai.is_none();
+    let pass_result = match (config.ocr_mode, vision_ai.as_ref()) {
+        (LiveOcrMode::VisionAi, Some(vision)) => {
+            run_vision_ocr_pass(my_gen, &current_gen, &cropped, &config, vision.as_ref())
+                .await
+                .map(|opt| {
+                    opt.map(|(pairs, provider_name)| {
+                        (
+                            pairs,
+                            vision.provider_name().to_owned(),
+                            provider_name,
+                            false,
+                        )
+                    })
+                })
+        }
+        _ => run_local_ocr_pass(
+            my_gen,
+            &current_gen,
+            &cropped,
+            &config,
+            ocr.as_ref(),
+            translator.as_ref(),
+            &bubble_cache,
+            &render_prefs_rx,
+            vision_fallback,
+        )
+        .await
+        .map(|opt| {
+            opt.map(|(pairs, provider_name)| {
+                if vision_fallback && !vision_fallback_notified.swap(true, Ordering::SeqCst) {
+                    let _ = ui_tx.send(UiEvent::ShowToast {
+                        message: i18n::live_vision_unconfigured_fallback(config.ui_language)
+                            .to_owned(),
+                    });
+                }
+                (
+                    pairs,
+                    translator.provider_name().to_owned(),
+                    provider_name,
+                    vision_fallback,
+                )
+            })
+        }),
+    };
+
+    let (pairs, cache_provider, provider_name, used_vision_fallback) = match pass_result {
+        Ok(Some(res)) => res,
+        Ok(None) => return,
+        Err(err_event) => {
+            emit_pipeline_error(my_gen, &current_gen, sig, err_event, &ui_tx, &completed_tx);
+            return;
+        }
+    };
+
+    if current_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+
+    let (backdrop_mode, auto_match_font) = *render_prefs_rx.borrow();
+    let rendered = render_pairs_with_cache(
+        &cropped,
+        &pairs,
+        &config,
+        backdrop_mode,
+        auto_match_font,
+        &cache_provider,
+        &provider_name,
+        &bubble_cache,
+    );
+
+    if current_gen.load(Ordering::SeqCst) != my_gen {
+        return;
+    }
+
+    let status_text = format_live_status_text(
+        config.ui_language,
+        rendered.len(),
+        &provider_name,
+        used_vision_fallback,
+    );
+    let _ = ui_tx.send(UiEvent::LiveBlocksUpdated {
+        blocks: rendered,
+        status_text,
+    });
+    let _ = completed_tx.send(PipelineCompletion {
+        gen_id: my_gen,
+        sig,
+        settled: Some(SettledPage {
+            frame: cropped,
+            pairs,
+            cache_provider,
+            provider_name,
+            vision_fallback_notice: used_vision_fallback,
+        }),
+    });
+}
+
+fn emit_pipeline_error(
+    my_gen: u64,
+    current_gen: &AtomicU64,
+    sig: FrameSignature,
+    err_event: UiEvent,
+    ui_tx: &UnboundedSender<UiEvent>,
+    completed_tx: &UnboundedSender<PipelineCompletion>,
+) {
+    if current_gen.load(Ordering::SeqCst) == my_gen {
+        let _ = ui_tx.send(err_event);
+        let _ = completed_tx.send(PipelineCompletion {
+            gen_id: my_gen,
+            sig,
+            settled: None,
+        });
+    }
+}
+
+async fn run_vision_ocr_pass(
+    my_gen: u64,
+    current_gen: &AtomicU64,
+    cropped: &CaptureFrame,
+    config: &LiveLoopConfig,
+    vision: &dyn VisionAiProvider,
+) -> Result<Option<(Vec<(TextBlock, String)>, String)>, UiEvent> {
+    let png_bytes =
+        encode_vision_png(cropped, config.max_ocr_dim).map_err(|detail| UiEvent::ShowToast {
+            message: i18n::live_error_ocr(config.ui_language, &detail),
+        })?;
+
+    if current_gen.load(Ordering::SeqCst) != my_gen {
+        return Ok(None);
+    }
+
+    let prompt = build_vision_ocr_prompt(
+        &config.source_lang,
+        &config.target_lang,
+        config.reading_direction,
+    );
+    let request = VisionAiRequest {
+        image_png: Some(png_bytes),
+        ocr_text: None,
+        prompt,
+    };
+
+    let response = match vision.ask(&request).await {
+        Ok(resp) => resp,
+        Err(TranslateError::RateLimited(detail)) => {
+            tracing::warn!(detail = %detail, "live vision OCR rate-limited");
+            return Err(UiEvent::LiveRateLimited {
+                message: i18n::live_error_rate_limited(config.ui_language).to_owned(),
+            });
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "live vision OCR request failed");
+            return Err(UiEvent::ShowToast {
+                message: i18n::live_error_translate(config.ui_language, &err.to_string()),
+            });
+        }
+    };
+
+    if current_gen.load(Ordering::SeqCst) != my_gen {
+        return Ok(None);
+    }
+
+    let pairs = parse_vision_ocr_response(&response.answer, cropped.width, cropped.height)
+        .map_err(|err| UiEvent::ShowToast {
+            message: i18n::live_error_translate(config.ui_language, &err.to_string()),
+        })?;
+    tracing::info!(
+        block_count = pairs.len(),
+        provider = %response.provider_name,
+        "live Vision AI OCR pass completed"
+    );
+    Ok(Some((pairs, response.provider_name)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_local_ocr_pass(
+    my_gen: u64,
+    current_gen: &AtomicU64,
+    cropped: &CaptureFrame,
+    config: &LiveLoopConfig,
+    ocr: &dyn OcrEngine,
+    translator: &dyn Translator,
+    bubble_cache: &Mutex<BubbleRenderCache>,
+    render_prefs_rx: &watch::Receiver<(LiveBackdropMode, bool)>,
+    vision_fallback: bool,
+) -> Result<Option<(Vec<(TextBlock, String)>, String)>, UiEvent> {
     let lines = match ocr
-        .recognize(&cropped, config.ocr_pack, config.ocr_tier)
+        .recognize_with_max_dim(
+            cropped,
+            config.ocr_pack,
+            config.ocr_tier,
+            Some(config.max_ocr_dim),
+        )
         .await
     {
         Ok(lines) => {
             tracing::info!(line_count = lines.len(), "live OCR pass completed");
             lines
         }
+        Err(OcrError::ModelNotInstalled(_, _)) if vision_fallback => {
+            tracing::warn!("vision AI unconfigured and no local OCR pack installed");
+            return Err(UiEvent::ShowToast {
+                message: i18n::live_vision_unconfigured_no_local(config.ui_language).to_owned(),
+            });
+        }
         Err(err) => {
-            if current_gen.load(Ordering::SeqCst) == my_gen {
-                tracing::warn!(error = %err, "live OCR pass failed");
-                let _ = ui_tx.send(UiEvent::ShowToast {
-                    message: format!("Lỗi OCR Live Translate: {err}"),
-                });
-                let _ = completed_tx.send((my_gen, sig));
-            }
-            return;
+            tracing::warn!(error = %err, "live OCR pass failed");
+            return Err(UiEvent::ShowToast {
+                message: i18n::live_error_ocr(config.ui_language, &err.to_string()),
+            });
         }
     };
 
     if current_gen.load(Ordering::SeqCst) != my_gen {
-        return;
+        return Ok(None);
     }
 
     let blocks = cluster_ocr_lines(&lines, config.reading_direction);
     if blocks.is_empty() {
-        if current_gen.load(Ordering::SeqCst) == my_gen {
-            let _ = ui_tx.send(UiEvent::LiveBlocksUpdated {
-                blocks: Vec::new(),
-                status_text: "Đang dịch trực tiếp · 0 bóng thoại".to_owned(),
-            });
-            let _ = completed_tx.send((my_gen, sig));
-        }
-        return;
+        return Ok(Some((Vec::new(), String::new())));
     }
 
-    let texts: Vec<String> = blocks.iter().map(|block| block.text.clone()).collect();
-    let request = TranslateRequest::new(config.source_lang, config.target_lang, texts);
+    let (backdrop_mode, auto_match_font) = *render_prefs_rx.borrow();
+    let active_provider = translator.provider_name();
 
-    let response = match translator.translate(&request).await {
-        Ok(resp) => resp,
-        Err(TranslateError::RateLimited(detail)) => {
-            if current_gen.load(Ordering::SeqCst) == my_gen {
-                tracing::warn!(detail = %detail, "live translator rate-limited");
-                let _ = ui_tx.send(UiEvent::LiveRateLimited {
-                    message: format!(
-                        "Bộ dịch miễn phí đang bị giới hạn tốc độ (429): {detail}. Hãy chờ giây lát hoặc chuyển sang BYOK / Ollama trong Settings → Dịch & AI."
-                    ),
-                });
-                let _ = completed_tx.send((my_gen, sig));
+    let mut cached_translations: Vec<Option<String>> = vec![None; blocks.len()];
+    let mut cached_provider: Option<String> = None;
+    let mut miss_indices = Vec::new();
+    let mut miss_texts = Vec::new();
+    {
+        let mut cache = match bubble_cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for (idx, block) in blocks.iter().enumerate() {
+            let norm = normalize_cache_text(&block.text);
+            let key = build_bubble_cache_key(
+                cropped,
+                block.bbox,
+                &norm,
+                active_provider,
+                config,
+                backdrop_mode,
+                auto_match_font,
+            );
+            if let Some(hit) = cache.get(key, &norm) {
+                cached_translations[idx] = Some(hit.translated_text.clone());
+                if cached_provider.is_none() {
+                    cached_provider = Some(hit.provider_name.clone());
+                }
+            } else {
+                miss_indices.push(idx);
+                miss_texts.push(block.text.clone());
             }
-            return;
         }
-        Err(err) => {
-            if current_gen.load(Ordering::SeqCst) == my_gen {
-                tracing::warn!(error = %err, "live translation failed");
-                let _ = ui_tx.send(UiEvent::ShowToast {
-                    message: format!("Lỗi dịch Live Translate: {err}"),
+    }
+
+    let (miss_translations, provider_name) = if miss_texts.is_empty() {
+        (
+            Vec::new(),
+            cached_provider.unwrap_or_else(|| active_provider.to_owned()),
+        )
+    } else {
+        let request = TranslateRequest::new(
+            config.source_lang.clone(),
+            config.target_lang.clone(),
+            miss_texts,
+        );
+        match translator.translate(&request).await {
+            Ok(resp) => (resp.translations, resp.provider_name),
+            Err(TranslateError::RateLimited(detail)) => {
+                tracing::warn!(detail = %detail, "live translator rate-limited");
+                return Err(UiEvent::LiveRateLimited {
+                    message: i18n::live_error_rate_limited(config.ui_language).to_owned(),
                 });
-                let _ = completed_tx.send((my_gen, sig));
             }
-            return;
+            Err(err) => {
+                tracing::warn!(error = %err, "live translation failed");
+                return Err(UiEvent::ShowToast {
+                    message: i18n::live_error_translate(config.ui_language, &err.to_string()),
+                });
+            }
         }
     };
 
     if current_gen.load(Ordering::SeqCst) != my_gen {
-        return;
+        return Ok(None);
     }
 
-    let scale = sanitize_scale_factor(cropped.scale_factor);
-    let mut rendered = Vec::with_capacity(blocks.len());
-    for (idx, block) in blocks.into_iter().enumerate() {
-        let translated_text = response
-            .translations
-            .get(idx)
+    for (miss_pos, block_idx) in miss_indices.into_iter().enumerate() {
+        let translated = miss_translations
+            .get(miss_pos)
             .cloned()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| block.text.clone());
-
-        let logical_rect = LogicalRect {
-            x: block.bbox.x as f32 / scale,
-            y: block.bbox.y as f32 / scale,
-            width: block.bbox.width as f32 / scale,
-            height: block.bbox.height as f32 / scale,
-        };
-        let bg_rgba = sample_bubble_background(&cropped, block.bbox);
-        let text_rgba = contrasting_text_color(bg_rgba);
-        let font_size = compute_fitted_font_size(
-            &translated_text,
-            logical_rect.width,
-            logical_rect.height,
-            config.base_font_size,
-            config.min_font_size,
-        );
-
-        rendered.push(LiveRenderedBlock {
-            index: idx + 1,
-            logical_rect,
-            original_text: block.text,
-            translated_text,
-            bg_rgba,
-            text_rgba,
-            font_size,
-        });
+            .unwrap_or_else(|| blocks[block_idx].text.clone());
+        cached_translations[block_idx] = Some(translated);
     }
 
-    if current_gen.load(Ordering::SeqCst) != my_gen {
-        return;
-    }
+    let pairs: Vec<(TextBlock, String)> = blocks
+        .into_iter()
+        .zip(cached_translations)
+        .map(|(block, translated)| {
+            let text = translated.unwrap_or_else(|| block.text.clone());
+            (block, text)
+        })
+        .collect();
 
-    let status_text = format!(
-        "Đang dịch trực tiếp · {} bóng thoại · {}",
-        rendered.len(),
-        response.provider_name
-    );
-    let _ = ui_tx.send(UiEvent::LiveBlocksUpdated {
-        blocks: rendered,
-        status_text,
-    });
-    let _ = completed_tx.send((my_gen, sig));
+    Ok(Some((pairs, provider_name)))
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    use sts_core::types::OcrLine;
+    use sts_core::i18n;
+    use sts_core::types::{LiveBackdropMode, LiveOcrMode, OcrLine, UiLanguage};
     use sts_ocr::OcrError;
-    use sts_translate::{TranslateResponse, Translator};
+    use sts_translate::{
+        TranslateResponse, Translator, VisionAiProvider, VisionAiRequest, VisionAiResponse,
+    };
 
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     struct StaticCapturer {
         monitor: MonitorGeometry,
@@ -562,6 +1361,48 @@ mod tests {
         }
     }
 
+    struct MutableCapturer {
+        monitor: MonitorGeometry,
+        frame: Mutex<CaptureFrame>,
+    }
+
+    impl MutableCapturer {
+        fn new(monitor: MonitorGeometry, frame: CaptureFrame) -> Self {
+            Self {
+                monitor,
+                frame: Mutex::new(frame),
+            }
+        }
+
+        fn set_frame(&self, frame: CaptureFrame) {
+            match self.frame.lock() {
+                Ok(mut guard) => *guard = frame,
+                Err(poisoned) => *poisoned.into_inner() = frame,
+            }
+        }
+    }
+
+    impl ScreenCapturer for MutableCapturer {
+        fn list_monitors(&self) -> Result<Vec<MonitorGeometry>, PlatformError> {
+            Ok(vec![self.monitor.clone()])
+        }
+
+        fn capture_monitor(&self, monitor_id: u32) -> Result<CaptureFrame, PlatformError> {
+            if monitor_id != self.monitor.id {
+                return Err(PlatformError::MonitorNotFound(monitor_id));
+            }
+            let guard = match self.frame.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            Ok(guard.clone())
+        }
+
+        fn capture_active_monitor(&self) -> Result<(MonitorGeometry, CaptureFrame), PlatformError> {
+            Ok((self.monitor.clone(), self.capture_monitor(self.monitor.id)?))
+        }
+    }
+
     struct EmptyOcr;
 
     impl OcrEngine for EmptyOcr {
@@ -575,8 +1416,84 @@ mod tests {
         }
     }
 
+    type OcrFn = dyn Fn(&CaptureFrame) -> Result<Vec<OcrLine>, OcrError> + Send + Sync;
+
+    struct StubOcr {
+        responder: Box<OcrFn>,
+        calls: AtomicUsize,
+        last_max_dim: Mutex<Option<Option<u32>>>,
+    }
+
+    impl StubOcr {
+        fn new(
+            responder: impl Fn(&CaptureFrame) -> Result<Vec<OcrLine>, OcrError> + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                responder: Box::new(responder),
+                calls: AtomicUsize::new(0),
+                last_max_dim: Mutex::new(None),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+
+        fn last_max_dim(&self) -> Option<Option<u32>> {
+            match self.last_max_dim.lock() {
+                Ok(g) => *g,
+                Err(poisoned) => *poisoned.into_inner(),
+            }
+        }
+    }
+
+    impl OcrEngine for StubOcr {
+        fn recognize<'a>(
+            &'a self,
+            frame: &'a CaptureFrame,
+            _pack: OcrLanguagePack,
+            _tier: OcrModelTier,
+        ) -> sts_ocr::engine::BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                (self.responder)(frame)
+            })
+        }
+
+        fn recognize_with_max_dim<'a>(
+            &'a self,
+            frame: &'a CaptureFrame,
+            pack: OcrLanguagePack,
+            tier: OcrModelTier,
+            max_dim: Option<u32>,
+        ) -> sts_ocr::engine::BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+            match self.last_max_dim.lock() {
+                Ok(mut g) => *g = Some(max_dim),
+                Err(poisoned) => *poisoned.into_inner() = Some(max_dim),
+            }
+            self.recognize(frame, pack, tier)
+        }
+    }
+
     struct CountingTranslator {
         calls: AtomicUsize,
+        prefix: Option<String>,
+    }
+
+    impl CountingTranslator {
+        fn echo() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                prefix: None,
+            }
+        }
+
+        fn prefixed(prefix: &str) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                prefix: Some(prefix.to_owned()),
+            }
+        }
     }
 
     impl Translator for CountingTranslator {
@@ -590,12 +1507,146 @@ mod tests {
         ) -> sts_translate::BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
+                let translations = match &self.prefix {
+                    Some(prefix) => request
+                        .texts
+                        .iter()
+                        .map(|t| format!("{prefix}{t}"))
+                        .collect(),
+                    None => request.texts.clone(),
+                };
                 Ok(TranslateResponse {
-                    translations: request.texts.clone(),
+                    translations,
                     provider_name: "counting".to_owned(),
                 })
             })
         }
+    }
+
+    struct MockVisionAi {
+        answer: Result<String, TranslateError>,
+        calls: AtomicUsize,
+        last_request: Mutex<Option<VisionAiRequest>>,
+    }
+
+    impl MockVisionAi {
+        fn ok(answer: &str) -> Self {
+            Self {
+                answer: Ok(answer.to_owned()),
+                calls: AtomicUsize::new(0),
+                last_request: Mutex::new(None),
+            }
+        }
+    }
+
+    impl VisionAiProvider for MockVisionAi {
+        fn provider_name(&self) -> &'static str {
+            "mock-vision"
+        }
+
+        fn ask<'a>(
+            &'a self,
+            request: &'a VisionAiRequest,
+        ) -> sts_translate::BoxFuture<'a, Result<VisionAiResponse, TranslateError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                match self.last_request.lock() {
+                    Ok(mut g) => *g = Some(request.clone()),
+                    Err(poisoned) => *poisoned.into_inner() = Some(request.clone()),
+                }
+                match &self.answer {
+                    Ok(answer) => Ok(VisionAiResponse {
+                        answer: answer.clone(),
+                        provider_name: "mock-vision".to_owned(),
+                    }),
+                    Err(err) => Err(err.clone()),
+                }
+            })
+        }
+    }
+
+    fn test_monitor(width: u32, height: u32) -> MonitorGeometry {
+        MonitorGeometry {
+            id: 1,
+            name: "M1".to_owned(),
+            x: 0,
+            y: 0,
+            width,
+            height,
+            scale_factor: 1.0,
+            is_primary: true,
+        }
+    }
+
+    fn test_target(monitor: MonitorGeometry, width: u32, height: u32) -> LiveTarget {
+        LiveTarget::ScreenRegion {
+            monitor,
+            crop_physical: PhysicalRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            crop_logical: LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                width: width as f32,
+                height: height as f32,
+            },
+        }
+    }
+
+    fn frame_with_bubble(
+        width: u32,
+        height: u32,
+        bubble: PhysicalRect,
+        outside_luma: u8,
+    ) -> CaptureFrame {
+        let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let in_bubble = x >= bubble.x
+                    && x < bubble.x + bubble.width
+                    && y >= bubble.y
+                    && y < bubble.y + bubble.height;
+                if in_bubble {
+                    let in_glyph = x >= bubble.x + 6
+                        && x < bubble.x + bubble.width.saturating_sub(6)
+                        && y >= bubble.y + 8
+                        && y < bubble.y + bubble.height.saturating_sub(8)
+                        && (x % 4 < 2);
+                    if in_glyph {
+                        rgba.extend_from_slice(&[18, 18, 18, 255]);
+                    } else {
+                        rgba.extend_from_slice(&[250, 250, 250, 255]);
+                    }
+                } else {
+                    rgba.extend_from_slice(&[outside_luma, outside_luma, outside_luma, 255]);
+                }
+            }
+        }
+        CaptureFrame {
+            width,
+            height,
+            scale_factor: 1.0,
+            rgba,
+        }
+    }
+
+    async fn recv_next_event(
+        ui_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
+        predicate: impl Fn(&UiEvent) -> bool,
+    ) -> Option<UiEvent> {
+        for _ in 0..40 {
+            tokio::time::advance(Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                if predicate(&ev) {
+                    return Some(ev);
+                }
+            }
+        }
+        None
     }
 
     #[test]
@@ -612,22 +1663,18 @@ mod tests {
         assert_eq!(live_cfg.source_lang, "ja");
         assert_eq!(live_cfg.target_lang, "vi");
         assert!(live_cfg.min_font_size <= live_cfg.base_font_size);
+        assert_eq!(live_cfg.ui_language, UiLanguage::Vietnamese);
+        assert_eq!(live_cfg.backdrop_mode, LiveBackdropMode::Erase);
+        assert!(live_cfg.auto_match_font);
+        assert_eq!(live_cfg.ocr_mode, LiveOcrMode::LocalOcr);
+        assert_eq!(live_cfg.max_ocr_dim, 1280);
     }
 
     #[tokio::test]
     async fn textless_page_emits_empty_blocks_without_calling_translator_and_stop_finishes_task() {
         tokio::time::pause();
 
-        let monitor = MonitorGeometry {
-            id: 1,
-            name: "M1".to_owned(),
-            x: 0,
-            y: 0,
-            width: 64,
-            height: 64,
-            scale_factor: 1.0,
-            is_primary: true,
-        };
+        let monitor = test_monitor(64, 64);
         let frame = CaptureFrame {
             width: 64,
             height: 64,
@@ -639,52 +1686,457 @@ mod tests {
             frame,
         });
         let ocr: Arc<dyn OcrEngine> = Arc::new(EmptyOcr);
-        let translator = Arc::new(CountingTranslator {
-            calls: AtomicUsize::new(0),
-        });
+        let translator = Arc::new(CountingTranslator::echo());
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
 
         let mut cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
         cfg.sample_interval = Duration::ZERO; // Must safely clamp to MIN_SAMPLE_INTERVAL
 
-        let mut handle = spawn_live_session(
-            LiveTarget::ScreenRegion {
-                monitor,
-                crop_physical: PhysicalRect {
-                    x: 0,
-                    y: 0,
-                    width: 64,
-                    height: 64,
-                },
-                crop_logical: LogicalRect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 64.0,
-                    height: 64.0,
-                },
-            },
+        let mut handle = spawn_live_session_with_vision(
+            test_target(monitor, 64, 64),
             cfg,
             capturer,
             ocr,
             Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
             ui_tx,
         );
 
-        for _ in 0..15 {
-            tokio::time::advance(Duration::from_millis(50)).await;
-            tokio::task::yield_now().await;
-            if let Ok(ev) = ui_rx.try_recv() {
-                assert!(matches!(
-                    ev,
-                    UiEvent::LiveBlocksUpdated { ref blocks, .. } if blocks.is_empty()
-                ));
-                break;
-            }
-        }
+        let ev = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await;
+        assert!(matches!(
+            ev,
+            Some(UiEvent::LiveBlocksUpdated { ref blocks, .. }) if blocks.is_empty()
+        ));
         assert_eq!(translator.calls.load(Ordering::SeqCst), 0);
 
         handle.stop();
         tokio::task::yield_now().await;
         assert!(handle.is_finished());
+    }
+
+    #[tokio::test]
+    async fn live_pipeline_uses_incremental_cache_on_identical_bubble_crop() -> TestResult {
+        tokio::time::pause();
+
+        let bubble = PhysicalRect {
+            x: 16,
+            y: 16,
+            width: 80,
+            height: 32,
+        };
+        let monitor = test_monitor(200, 200);
+        let frame1 = frame_with_bubble(200, 200, bubble, 245);
+        let frame2 = frame_with_bubble(200, 200, bubble, 25);
+
+        let capturer = Arc::new(MutableCapturer::new(monitor.clone(), frame1));
+        let ocr = Arc::new(StubOcr::new(move |_| {
+            Ok(vec![OcrLine {
+                bbox: bubble,
+                text: "HELLO".to_owned(),
+                confidence: 0.98,
+                is_vertical: false,
+            }])
+        }));
+        let translator = Arc::new(CountingTranslator::prefixed("dịch: "));
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+
+        let mut cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
+        cfg.sample_interval = Duration::from_millis(50);
+        cfg.debounce = Duration::from_millis(100);
+
+        let mut handle = spawn_live_session_with_vision(
+            test_target(monitor, 200, 200),
+            cfg,
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+            ui_tx,
+        );
+
+        let first = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await
+        .ok_or("missing first LiveBlocksUpdated")?;
+        match first {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].translated_text, "DỊCH: HELLO");
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+        assert_eq!(ocr.call_count(), 1);
+        assert_eq!(ocr.last_max_dim(), Some(Some(1280)));
+        assert_eq!(translator.calls.load(Ordering::SeqCst), 1);
+
+        // Mutate pixels strictly outside the bubble so FrameSignature diff triggers a second pass.
+        capturer.set_frame(frame2);
+        let second = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await
+        .ok_or("missing second LiveBlocksUpdated")?;
+        match second {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].translated_text, "DỊCH: HELLO");
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+        assert_eq!(ocr.call_count(), 2);
+        assert_eq!(
+            translator.calls.load(Ordering::SeqCst),
+            1,
+            "second frame with identical bubble crop must reuse cached translation"
+        );
+
+        handle.stop();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vision_ocr_mode_single_pass_renders_without_calling_local_ocr_or_translator()
+    -> TestResult {
+        tokio::time::pause();
+
+        let monitor = test_monitor(800, 600);
+        let bubble = PhysicalRect {
+            x: 80,
+            y: 120,
+            width: 240,
+            height: 60,
+        };
+        let frame = frame_with_bubble(800, 600, bubble, 235);
+        let capturer: Arc<dyn ScreenCapturer> = Arc::new(StaticCapturer {
+            monitor: monitor.clone(),
+            frame,
+        });
+        let ocr = Arc::new(StubOcr::new(|_| Ok(Vec::new())));
+        let translator = Arc::new(CountingTranslator::echo());
+        let vision = Arc::new(MockVisionAi::ok(
+            r#"[{"bbox_norm":[0.1,0.2,0.3,0.1],"original_text":"こんにちは","translated_text":"Xin chào","is_vertical":false}]"#,
+        ));
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+
+        let mut cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
+        cfg.ocr_mode = LiveOcrMode::VisionAi;
+        cfg.max_ocr_dim = 640;
+        cfg.ui_language = UiLanguage::English;
+        cfg.sample_interval = Duration::from_millis(50);
+        cfg.debounce = Duration::from_millis(100);
+
+        let mut handle = spawn_live_session_with_vision(
+            test_target(monitor, 800, 600),
+            cfg,
+            capturer,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            Some(Arc::clone(&vision) as Arc<dyn VisionAiProvider>),
+            ui_tx,
+        );
+
+        let ev = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await
+        .ok_or("missing Vision AI LiveBlocksUpdated")?;
+        match ev {
+            UiEvent::LiveBlocksUpdated {
+                blocks,
+                status_text,
+            } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].original_text, "こんにちは");
+                assert_eq!(blocks[0].translated_text, "Xin chào");
+                assert_eq!(blocks[0].backdrop_mode, LiveBackdropMode::Erase);
+                assert!(blocks[0].backdrop_patch.is_some());
+                assert!(status_text.contains("mock-vision"));
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+
+        assert_eq!(ocr.call_count(), 0);
+        assert_eq!(translator.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(vision.calls.load(Ordering::SeqCst), 1);
+
+        let captured_req = match vision.last_request.lock() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+        .ok_or("expected recorded VisionAiRequest")?;
+        let png = captured_req
+            .image_png
+            .ok_or("expected PNG image attached to VisionAiRequest")?;
+        let decoded = image::load_from_memory(&png)?;
+        assert!(decoded.width().max(decoded.height()) <= 640);
+
+        handle.stop();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unconfigured_vision_ocr_falls_back_gracefully_with_status_notice() -> TestResult {
+        tokio::time::pause();
+
+        // Case A: vision_ai is None, local OCR succeeds -> emits fallback notice + translated block.
+        let bubble = PhysicalRect {
+            x: 16,
+            y: 16,
+            width: 80,
+            height: 32,
+        };
+        let monitor = test_monitor(160, 120);
+        let frame = frame_with_bubble(160, 120, bubble, 240);
+        let capturer: Arc<dyn ScreenCapturer> = Arc::new(StaticCapturer {
+            monitor: monitor.clone(),
+            frame: frame.clone(),
+        });
+        let ocr = Arc::new(StubOcr::new(move |_| {
+            Ok(vec![OcrLine {
+                bbox: bubble,
+                text: "テスト".to_owned(),
+                confidence: 0.95,
+                is_vertical: false,
+            }])
+        }));
+        let translator = Arc::new(CountingTranslator::prefixed("fallback: "));
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+
+        let mut cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
+        cfg.ocr_mode = LiveOcrMode::VisionAi;
+        cfg.ui_language = UiLanguage::English;
+        cfg.sample_interval = Duration::from_millis(50);
+        cfg.debounce = Duration::from_millis(100);
+
+        let mut handle = spawn_live_session_with_vision(
+            test_target(monitor.clone(), 160, 120),
+            cfg,
+            capturer,
+            ocr,
+            translator,
+            None,
+            ui_tx,
+        );
+
+        let mut saw_notice = false;
+        let mut saw_blocks = false;
+        for _ in 0..40 {
+            tokio::time::advance(Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                match ev {
+                    UiEvent::ShowToast { message }
+                        if message
+                            == i18n::live_vision_unconfigured_fallback(UiLanguage::English) =>
+                    {
+                        saw_notice = true;
+                    }
+                    UiEvent::LiveBlocksUpdated {
+                        blocks,
+                        status_text,
+                    } if blocks.len() == 1 => {
+                        assert_eq!(blocks[0].translated_text, "fallback: テスト");
+                        assert!(
+                            status_text.contains(i18n::live_vision_unconfigured_fallback(
+                                UiLanguage::English
+                            ))
+                        );
+                        saw_blocks = true;
+                    }
+                    _ => {}
+                }
+            }
+            if saw_notice && saw_blocks {
+                break;
+            }
+        }
+        assert!(saw_notice, "expected bilingual fallback notice toast");
+        assert!(saw_blocks, "expected local OCR fallback translated block");
+        handle.stop();
+
+        // Case B: vision_ai is None and local OCR pack is missing -> emits combined VI notice.
+        let capturer_b: Arc<dyn ScreenCapturer> = Arc::new(StaticCapturer {
+            monitor: monitor.clone(),
+            frame,
+        });
+        let missing_ocr: Arc<dyn OcrEngine> = Arc::new(StubOcr::new(|_| {
+            Err(OcrError::ModelNotInstalled(
+                OcrLanguagePack::CjkEn,
+                OcrModelTier::Mobile,
+            ))
+        }));
+        let translator_b: Arc<dyn Translator> = Arc::new(CountingTranslator::echo());
+        let (ui_tx_b, mut ui_rx_b) = mpsc::unbounded_channel();
+
+        let mut cfg_b = LiveLoopConfig::from_app_config(&AppConfig::default());
+        cfg_b.ocr_mode = LiveOcrMode::VisionAi;
+        cfg_b.ui_language = UiLanguage::Vietnamese;
+        cfg_b.sample_interval = Duration::from_millis(50);
+        cfg_b.debounce = Duration::from_millis(100);
+
+        let mut handle_b = spawn_live_session_with_vision(
+            test_target(monitor, 160, 120),
+            cfg_b,
+            capturer_b,
+            missing_ocr,
+            translator_b,
+            None,
+            ui_tx_b,
+        );
+        let toast = recv_next_event(&mut ui_rx_b, |ev| matches!(ev, UiEvent::ShowToast { .. }))
+            .await
+            .ok_or("expected missing-local-pack fallback toast")?;
+        match toast {
+            UiEvent::ShowToast { message } => {
+                assert_eq!(
+                    message,
+                    i18n::live_vision_unconfigured_no_local(UiLanguage::Vietnamese)
+                );
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+        handle_b.stop();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn update_render_prefs_rerenders_last_settled_frame_without_reocr_or_retranslate()
+    -> TestResult {
+        tokio::time::pause();
+
+        let bubble = PhysicalRect {
+            x: 16,
+            y: 16,
+            width: 80,
+            height: 32,
+        };
+        let monitor = test_monitor(160, 120);
+        let frame = frame_with_bubble(160, 120, bubble, 240);
+        let capturer: Arc<dyn ScreenCapturer> = Arc::new(StaticCapturer {
+            monitor: monitor.clone(),
+            frame,
+        });
+        let ocr = Arc::new(StubOcr::new(move |_| {
+            Ok(vec![OcrLine {
+                bbox: bubble,
+                text: "SHOUTING!".to_owned(),
+                confidence: 0.99,
+                is_vertical: false,
+            }])
+        }));
+        let translator = Arc::new(CountingTranslator::prefixed("nói: "));
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+
+        let mut cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
+        cfg.backdrop_mode = LiveBackdropMode::Erase;
+        cfg.auto_match_font = true;
+        cfg.sample_interval = Duration::from_millis(50);
+        cfg.debounce = Duration::from_millis(100);
+
+        let mut handle = spawn_live_session_with_vision(
+            test_target(monitor, 160, 120),
+            cfg,
+            capturer,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+            ui_tx,
+        );
+
+        let initial = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await
+        .ok_or("missing initial LiveBlocksUpdated")?;
+        match initial {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].backdrop_mode, LiveBackdropMode::Erase);
+                assert!(blocks[0].backdrop_patch.is_some());
+                assert_eq!(blocks[0].translated_text, "NÓI: SHOUTING!");
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+        assert_eq!(ocr.call_count(), 1);
+        assert_eq!(translator.calls.load(Ordering::SeqCst), 1);
+
+        handle.update_render_prefs(LiveBackdropMode::SolidFill, false);
+        let solid = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await
+        .ok_or("missing SolidFill re-render LiveBlocksUpdated")?;
+        match solid {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].backdrop_mode, LiveBackdropMode::SolidFill);
+                assert!(blocks[0].backdrop_patch.is_none());
+                assert_eq!(blocks[0].translated_text, "nói: SHOUTING!");
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+        assert_eq!(ocr.call_count(), 1);
+        assert_eq!(translator.calls.load(Ordering::SeqCst), 1);
+
+        handle.update_render_prefs(LiveBackdropMode::Blur, true);
+        let blur = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await
+        .ok_or("missing Blur re-render LiveBlocksUpdated")?;
+        match blur {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].backdrop_mode, LiveBackdropMode::Blur);
+                assert!(blocks[0].backdrop_patch.is_some());
+                assert_eq!(blocks[0].translated_text, "NÓI: SHOUTING!");
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+        assert_eq!(ocr.call_count(), 1);
+        assert_eq!(translator.calls.load(Ordering::SeqCst), 1);
+
+        handle.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn bubble_cache_caps_at_128_entries() {
+        let mut cache = BubbleRenderCache::new();
+        for idx in 0..150u64 {
+            let block = LiveRenderedBlock {
+                index: 1,
+                logical_rect: LogicalRect::default(),
+                original_text: format!("src-{idx}"),
+                translated_text: format!("dst-{idx}"),
+                bg_rgba: [255, 255, 255, 255],
+                text_rgba: [17, 24, 39, 255],
+                font_size: 16.0,
+                backdrop_patch: None,
+                backdrop_mode: LiveBackdropMode::SolidFill,
+                style_class: FontStyleClass::ComicDialogue,
+                weight: 600,
+                italic: false,
+                has_stroke: false,
+                stroke_rgba: [0, 0, 0, 0],
+                stroke_width: 0.0,
+            };
+            cache.insert(
+                idx,
+                format!("src-{idx}"),
+                format!("dst-{idx}"),
+                "counting".to_owned(),
+                block,
+            );
+        }
+        assert_eq!(cache.len(), 128);
+        assert!(cache.get(0, "src-0").is_none());
+        assert!(cache.get(21, "src-21").is_none());
+        assert!(cache.get(22, "src-22").is_some());
+        assert!(cache.get(149, "src-149").is_some());
     }
 }

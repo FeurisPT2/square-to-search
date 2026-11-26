@@ -11,7 +11,7 @@ mod slint_generated {
 
 pub use live::{
     DEFAULT_MIN_FONT_SIZE, LiveLoopConfig, LiveRenderedBlock, LiveSessionHandle, LiveTarget,
-    spawn_live_session,
+    spawn_live_session, spawn_live_session_with_vision,
 };
 pub use slint_generated::*;
 pub use state::{
