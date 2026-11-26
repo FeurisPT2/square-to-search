@@ -3,7 +3,7 @@
 //! and optional single-pass Vision AI OCR pipeline.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -312,10 +312,156 @@ struct SettledPage {
     vision_fallback_notice: bool,
 }
 
-struct PipelineCompletion {
-    gen_id: u64,
-    sig: FrameSignature,
-    settled: Option<SettledPage>,
+struct RenderedOutcome {
+    settled: SettledPage,
+    used_prefs: (LiveBackdropMode, bool),
+    blocks: Vec<LiveRenderedBlock>,
+    status_text: String,
+}
+
+enum PipelineEvent {
+    Succeeded {
+        gen_id: u64,
+        sig: FrameSignature,
+        outcome: RenderedOutcome,
+    },
+    Failed {
+        gen_id: u64,
+        sig: FrameSignature,
+        error_event: UiEvent,
+    },
+}
+
+struct LiveCoordinatorState {
+    config: LiveLoopConfig,
+    tracker: LiveDebounceTracker,
+    in_flight_sig: Option<FrameSignature>,
+    last_settled: Option<SettledPage>,
+    vision_fallback_notified: bool,
+    bubble_cache: Arc<Mutex<BubbleRenderCache>>,
+    ui_tx: UnboundedSender<UiEvent>,
+}
+
+impl LiveCoordinatorState {
+    fn new(
+        config: LiveLoopConfig,
+        bubble_cache: Arc<Mutex<BubbleRenderCache>>,
+        ui_tx: UnboundedSender<UiEvent>,
+    ) -> Self {
+        let motion_threshold = sanitize_motion_threshold(config.motion_threshold);
+        let tracker = LiveDebounceTracker::new(config.debounce, motion_threshold);
+        Self {
+            config,
+            tracker,
+            in_flight_sig: None,
+            last_settled: None,
+            vision_fallback_notified: false,
+            bubble_cache,
+            ui_tx,
+        }
+    }
+
+    fn on_render_prefs_changed(&mut self, backdrop_mode: LiveBackdropMode, auto_match_font: bool) {
+        self.config.backdrop_mode = backdrop_mode;
+        self.config.auto_match_font = auto_match_font;
+        if let Some(settled) = &self.last_settled {
+            let blocks = render_pairs_with_cache(
+                &settled.frame,
+                &settled.pairs,
+                &self.config,
+                backdrop_mode,
+                auto_match_font,
+                &settled.cache_provider,
+                &settled.provider_name,
+                &self.bubble_cache,
+            );
+            let status_text = format_live_status_text(
+                self.config.ui_language,
+                blocks.len(),
+                &settled.provider_name,
+                settled.vision_fallback_notice,
+            );
+            let _ = self.ui_tx.send(UiEvent::LiveBlocksUpdated {
+                blocks,
+                status_text,
+            });
+        }
+    }
+
+    fn on_pipeline_event(
+        &mut self,
+        event: PipelineEvent,
+        active_gen: u64,
+        in_flight: &Mutex<Option<JoinHandle<()>>>,
+        pending_prefs: Option<(LiveBackdropMode, bool)>,
+    ) {
+        let gen_id = match &event {
+            PipelineEvent::Succeeded { gen_id, .. } | PipelineEvent::Failed { gen_id, .. } => {
+                *gen_id
+            }
+        };
+        if gen_id != active_gen {
+            return;
+        }
+
+        if let Some((backdrop_mode, auto_match_font)) = pending_prefs {
+            self.config.backdrop_mode = backdrop_mode;
+            self.config.auto_match_font = auto_match_font;
+        }
+
+        match event {
+            PipelineEvent::Succeeded { sig, outcome, .. } => {
+                self.tracker.mark_translated(sig);
+                self.in_flight_sig = None;
+                clear_finished_in_flight(in_flight);
+
+                if outcome.settled.vision_fallback_notice && !self.vision_fallback_notified {
+                    self.vision_fallback_notified = true;
+                    let _ = self.ui_tx.send(UiEvent::ShowToast {
+                        message: i18n::live_vision_unconfigured_fallback(self.config.ui_language)
+                            .to_owned(),
+                    });
+                }
+
+                let current_prefs = (self.config.backdrop_mode, self.config.auto_match_font);
+                let (blocks, status_text) = if outcome.used_prefs == current_prefs {
+                    (outcome.blocks, outcome.status_text)
+                } else {
+                    let blocks = render_pairs_with_cache(
+                        &outcome.settled.frame,
+                        &outcome.settled.pairs,
+                        &self.config,
+                        current_prefs.0,
+                        current_prefs.1,
+                        &outcome.settled.cache_provider,
+                        &outcome.settled.provider_name,
+                        &self.bubble_cache,
+                    );
+                    let status_text = format_live_status_text(
+                        self.config.ui_language,
+                        blocks.len(),
+                        &outcome.settled.provider_name,
+                        outcome.settled.vision_fallback_notice,
+                    );
+                    (blocks, status_text)
+                };
+
+                self.last_settled = Some(outcome.settled);
+                let _ = self.ui_tx.send(UiEvent::LiveBlocksUpdated {
+                    blocks,
+                    status_text,
+                });
+            }
+            PipelineEvent::Failed {
+                sig, error_event, ..
+            } => {
+                self.tracker.mark_translated(sig);
+                self.in_flight_sig = None;
+                clear_finished_in_flight(in_flight);
+                let _ = self.ui_tx.send(error_event);
+            }
+        }
+    }
 }
 
 fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -820,7 +966,6 @@ pub fn spawn_live_session_with_vision(
     let generation = Arc::new(AtomicU64::new(0));
     let in_flight: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let bubble_cache = Arc::new(Mutex::new(BubbleRenderCache::new()));
-    let vision_fallback_notified = Arc::new(AtomicBool::new(false));
 
     let loop_generation = Arc::clone(&generation);
     let loop_in_flight = Arc::clone(&in_flight);
@@ -833,10 +978,8 @@ pub fn spawn_live_session_with_vision(
         let mut ticker = tokio::time::interval(sample_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-        let mut tracker = LiveDebounceTracker::new(config.debounce, motion_threshold);
-        let mut in_flight_sig: Option<FrameSignature> = None;
-        let mut last_settled: Option<SettledPage> = None;
-        let (completed_tx, mut completed_rx) = mpsc::unbounded_channel::<PipelineCompletion>();
+        let mut coordinator = LiveCoordinatorState::new(config, loop_cache, ui_tx);
+        let (completed_tx, mut completed_rx) = mpsc::unbounded_channel::<PipelineEvent>();
 
         loop {
             tokio::select! {
@@ -853,10 +996,10 @@ pub fn spawn_live_session_with_vision(
                         break;
                     }
                     let paused = *paused_rx.borrow();
-                    tracker.set_paused(paused);
+                    coordinator.tracker.set_paused(paused);
                     if paused {
                         let _ = abort_in_flight(&loop_in_flight, &loop_generation);
-                        in_flight_sig = None;
+                        coordinator.in_flight_sig = None;
                     }
                 }
 
@@ -865,42 +1008,29 @@ pub fn spawn_live_session_with_vision(
                         break;
                     }
                     let (backdrop_mode, auto_match_font) = *render_prefs_rx.borrow_and_update();
-                    config.backdrop_mode = backdrop_mode;
-                    config.auto_match_font = auto_match_font;
-                    if let Some(settled) = &last_settled {
-                        let rendered = render_pairs_with_cache(
-                            &settled.frame,
-                            &settled.pairs,
-                            &config,
-                            backdrop_mode,
-                            auto_match_font,
-                            &settled.cache_provider,
-                            &settled.provider_name,
-                            &loop_cache,
-                        );
-                        let status_text = format_live_status_text(
-                            config.ui_language,
-                            rendered.len(),
-                            &settled.provider_name,
-                            settled.vision_fallback_notice,
-                        );
-                        let _ = ui_tx.send(UiEvent::LiveBlocksUpdated {
-                            blocks: rendered,
-                            status_text,
-                        });
-                    }
+                    coordinator.on_render_prefs_changed(backdrop_mode, auto_match_font);
                 }
 
                 completed = completed_rx.recv() => {
-                    if let Some(done) = completed
-                        && done.gen_id == loop_generation.load(Ordering::SeqCst)
-                    {
-                        tracker.mark_translated(done.sig);
-                        in_flight_sig = None;
-                        clear_finished_in_flight(&loop_in_flight);
-                        if let Some(settled) = done.settled {
-                            last_settled = Some(settled);
-                        }
+                    if let Some(event) = completed {
+                        let active_gen = loop_generation.load(Ordering::SeqCst);
+                        let is_active_success = matches!(
+                            &event,
+                            PipelineEvent::Succeeded { gen_id, .. } if *gen_id == active_gen
+                        );
+                        let pending_prefs = if is_active_success
+                            && matches!(render_prefs_rx.has_changed(), Ok(true))
+                        {
+                            Some(*render_prefs_rx.borrow_and_update())
+                        } else {
+                            None
+                        };
+                        coordinator.on_pipeline_event(
+                            event,
+                            active_gen,
+                            &loop_in_flight,
+                            pending_prefs,
+                        );
                     }
                 }
 
@@ -908,7 +1038,7 @@ pub fn spawn_live_session_with_vision(
                     if *stop_rx.borrow() {
                         break;
                     }
-                    if tracker.is_paused() {
+                    if coordinator.tracker.is_paused() {
                         continue;
                     }
 
@@ -924,7 +1054,7 @@ pub fn spawn_live_session_with_vision(
                         continue;
                     };
 
-                    if let Some(active_sig) = &in_flight_sig {
+                    if let Some(active_sig) = &coordinator.in_flight_sig {
                         let diff = active_sig.diff_ratio(&sig);
                         if diff == 0.0 || diff < motion_threshold {
                             // Still translating this exact settled frame; let the in-flight task finish.
@@ -932,27 +1062,25 @@ pub fn spawn_live_session_with_vision(
                         }
                         // Screen moved away from the in-flight frame: cancel stale pipeline immediately.
                         let _ = abort_in_flight(&loop_in_flight, &loop_generation);
-                        in_flight_sig = None;
+                        coordinator.in_flight_sig = None;
                     }
 
                     let now = Instant::now().saturating_duration_since(start_instant);
-                    match tracker.observe(sig.clone(), now) {
+                    match coordinator.tracker.observe(sig.clone(), now) {
                         DebounceDecision::NoChange | DebounceDecision::Scrolling => {}
                         DebounceDecision::TriggerPipeline => {
                             let _ = abort_in_flight(&loop_in_flight, &loop_generation);
                             let my_gen = loop_generation.fetch_add(1, Ordering::SeqCst) + 1;
-                            in_flight_sig = Some(sig.clone());
+                            coordinator.in_flight_sig = Some(sig.clone());
 
                             let pipeline_gen = Arc::clone(&loop_generation);
                             let pipeline_ocr = Arc::clone(&ocr);
                             let pipeline_translator = Arc::clone(&translator);
                             let pipeline_vision = vision_ai.clone();
-                            let pipeline_ui_tx = ui_tx.clone();
                             let pipeline_done_tx = completed_tx.clone();
-                            let pipeline_cfg = config.clone();
-                            let pipeline_cache = Arc::clone(&loop_cache);
+                            let pipeline_cfg = coordinator.config.clone();
+                            let pipeline_cache = Arc::clone(&coordinator.bubble_cache);
                             let pipeline_prefs_rx = render_prefs_rx.clone();
-                            let pipeline_fallback_flag = Arc::clone(&vision_fallback_notified);
 
                             let task = tokio::spawn(async move {
                                 run_page_pipeline(
@@ -966,8 +1094,6 @@ pub fn spawn_live_session_with_vision(
                                     pipeline_vision,
                                     pipeline_cache,
                                     pipeline_prefs_rx,
-                                    pipeline_fallback_flag,
-                                    pipeline_ui_tx,
                                     pipeline_done_tx,
                                 )
                                 .await;
@@ -1004,9 +1130,7 @@ async fn run_page_pipeline(
     vision_ai: Option<Arc<dyn VisionAiProvider>>,
     bubble_cache: Arc<Mutex<BubbleRenderCache>>,
     render_prefs_rx: watch::Receiver<(LiveBackdropMode, bool)>,
-    vision_fallback_notified: Arc<AtomicBool>,
-    ui_tx: UnboundedSender<UiEvent>,
-    completed_tx: UnboundedSender<PipelineCompletion>,
+    completed_tx: UnboundedSender<PipelineEvent>,
 ) {
     if current_gen.load(Ordering::SeqCst) != my_gen {
         return;
@@ -1042,12 +1166,6 @@ async fn run_page_pipeline(
         .await
         .map(|opt| {
             opt.map(|(pairs, provider_name)| {
-                if vision_fallback && !vision_fallback_notified.swap(true, Ordering::SeqCst) {
-                    let _ = ui_tx.send(UiEvent::ShowToast {
-                        message: i18n::live_vision_unconfigured_fallback(config.ui_language)
-                            .to_owned(),
-                    });
-                }
                 (
                     pairs,
                     translator.provider_name().to_owned(),
@@ -1061,8 +1179,14 @@ async fn run_page_pipeline(
     let (pairs, cache_provider, provider_name, used_vision_fallback) = match pass_result {
         Ok(Some(res)) => res,
         Ok(None) => return,
-        Err(err_event) => {
-            emit_pipeline_error(my_gen, &current_gen, sig, err_event, &ui_tx, &completed_tx);
+        Err(error_event) => {
+            if current_gen.load(Ordering::SeqCst) == my_gen {
+                let _ = completed_tx.send(PipelineEvent::Failed {
+                    gen_id: my_gen,
+                    sig,
+                    error_event,
+                });
+            }
             return;
         }
     };
@@ -1071,13 +1195,13 @@ async fn run_page_pipeline(
         return;
     }
 
-    let (backdrop_mode, auto_match_font) = *render_prefs_rx.borrow();
-    let rendered = render_pairs_with_cache(
+    let used_prefs = *render_prefs_rx.borrow();
+    let blocks = render_pairs_with_cache(
         &cropped,
         &pairs,
         &config,
-        backdrop_mode,
-        auto_match_font,
+        used_prefs.0,
+        used_prefs.1,
         &cache_provider,
         &provider_name,
         &bubble_cache,
@@ -1089,43 +1213,26 @@ async fn run_page_pipeline(
 
     let status_text = format_live_status_text(
         config.ui_language,
-        rendered.len(),
+        blocks.len(),
         &provider_name,
         used_vision_fallback,
     );
-    let _ = ui_tx.send(UiEvent::LiveBlocksUpdated {
-        blocks: rendered,
-        status_text,
-    });
-    let _ = completed_tx.send(PipelineCompletion {
+    let _ = completed_tx.send(PipelineEvent::Succeeded {
         gen_id: my_gen,
         sig,
-        settled: Some(SettledPage {
-            frame: cropped,
-            pairs,
-            cache_provider,
-            provider_name,
-            vision_fallback_notice: used_vision_fallback,
-        }),
+        outcome: RenderedOutcome {
+            settled: SettledPage {
+                frame: cropped,
+                pairs,
+                cache_provider,
+                provider_name,
+                vision_fallback_notice: used_vision_fallback,
+            },
+            used_prefs,
+            blocks,
+            status_text,
+        },
     });
-}
-
-fn emit_pipeline_error(
-    my_gen: u64,
-    current_gen: &AtomicU64,
-    sig: FrameSignature,
-    err_event: UiEvent,
-    ui_tx: &UnboundedSender<UiEvent>,
-    completed_tx: &UnboundedSender<PipelineCompletion>,
-) {
-    if current_gen.load(Ordering::SeqCst) == my_gen {
-        let _ = ui_tx.send(err_event);
-        let _ = completed_tx.send(PipelineCompletion {
-            gen_id: my_gen,
-            sig,
-            settled: None,
-        });
-    }
 }
 
 async fn run_vision_ocr_pass(
@@ -1478,6 +1585,7 @@ mod tests {
     struct CountingTranslator {
         calls: AtomicUsize,
         prefix: Option<String>,
+        gate_marker: Option<(String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     }
 
     impl CountingTranslator {
@@ -1485,6 +1593,7 @@ mod tests {
             Self {
                 calls: AtomicUsize::new(0),
                 prefix: None,
+                gate_marker: None,
             }
         }
 
@@ -1492,6 +1601,20 @@ mod tests {
             Self {
                 calls: AtomicUsize::new(0),
                 prefix: Some(prefix.to_owned()),
+                gate_marker: None,
+            }
+        }
+
+        fn gated(
+            prefix: &str,
+            marker: &str,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        ) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                prefix: Some(prefix.to_owned()),
+                gate_marker: Some((marker.to_owned(), entered, release)),
             }
         }
     }
@@ -1507,6 +1630,12 @@ mod tests {
         ) -> sts_translate::BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
+                if let Some((marker, entered, release)) = &self.gate_marker
+                    && request.texts.iter().any(|t| t == marker)
+                {
+                    entered.notify_one();
+                    release.notified().await;
+                }
                 let translations = match &self.prefix {
                     Some(prefix) => request
                         .texts
@@ -2138,5 +2267,335 @@ mod tests {
         assert!(cache.get(21, "src-21").is_none());
         assert!(cache.get(22, "src-22").is_some());
         assert!(cache.get(149, "src-149").is_some());
+    }
+
+    #[tokio::test]
+    async fn update_render_prefs_during_inflight_pipeline_emits_latest_page_with_latest_prefs()
+    -> TestResult {
+        tokio::time::pause();
+
+        let bubble = PhysicalRect {
+            x: 16,
+            y: 16,
+            width: 80,
+            height: 32,
+        };
+        let monitor = test_monitor(160, 120);
+        let page1 = frame_with_bubble(160, 120, bubble, 245);
+        let page2 = frame_with_bubble(160, 120, bubble, 30);
+
+        let capturer = Arc::new(MutableCapturer::new(monitor.clone(), page1));
+        let ocr = Arc::new(StubOcr::new(move |frame| {
+            let is_page1 = frame.rgba.first().copied().unwrap_or(0) > 128;
+            Ok(vec![OcrLine {
+                bbox: bubble,
+                text: if is_page1 { "PAGE_ONE" } else { "PAGE_TWO" }.to_owned(),
+                confidence: 0.99,
+                is_vertical: false,
+            }])
+        }));
+
+        let entered_page2 = Arc::new(tokio::sync::Notify::new());
+        let release_page2 = Arc::new(tokio::sync::Notify::new());
+        let translator = Arc::new(CountingTranslator::gated(
+            "dịch: ",
+            "PAGE_TWO",
+            Arc::clone(&entered_page2),
+            Arc::clone(&release_page2),
+        ));
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+
+        let mut cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
+        cfg.backdrop_mode = LiveBackdropMode::Erase;
+        cfg.auto_match_font = true;
+        cfg.sample_interval = Duration::from_millis(50);
+        cfg.debounce = Duration::from_millis(100);
+
+        let mut handle = spawn_live_session_with_vision(
+            test_target(monitor, 160, 120),
+            cfg,
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+            ui_tx,
+        );
+
+        // Settle Page 1 first so `last_settled` holds Page 1.
+        let p1 = recv_next_event(&mut ui_rx, |ev| {
+            matches!(ev, UiEvent::LiveBlocksUpdated { .. })
+        })
+        .await
+        .ok_or("missing Page 1 LiveBlocksUpdated")?;
+        match p1 {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].original_text, "PAGE_ONE");
+                assert_eq!(blocks[0].backdrop_mode, LiveBackdropMode::Erase);
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+
+        // Flip to Page 2 and wait until Page 2 enters the gated translator.
+        capturer.set_frame(page2);
+        let mut entered = false;
+        for _ in 0..40 {
+            tokio::time::advance(Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            if translator.calls.load(Ordering::SeqCst) >= 2 {
+                entered = true;
+                break;
+            }
+        }
+        assert!(entered, "Page 2 should enter gated translator");
+
+        // Release Page 2 and trigger update_render_prefs in the same scheduling window,
+        // racing against `completed_rx.recv()` inside the biased coordinator loop.
+        release_page2.notify_one();
+        tokio::task::yield_now().await;
+        handle.update_render_prefs(LiveBackdropMode::SolidFill, false);
+
+        for _ in 0..10 {
+            tokio::time::advance(Duration::from_millis(20)).await;
+            tokio::task::yield_now().await;
+        }
+
+        let mut updates = Vec::new();
+        while let Ok(ev) = ui_rx.try_recv() {
+            if let UiEvent::LiveBlocksUpdated { blocks, .. } = ev {
+                updates.push(blocks);
+            }
+        }
+        let latest = updates
+            .last()
+            .ok_or("expected at least one LiveBlocksUpdated after Page 2 release")?;
+        assert_eq!(latest.len(), 1);
+        assert_eq!(
+            latest[0].original_text, "PAGE_TWO",
+            "latest LiveBlocksUpdated must belong to Page 2, never stale Page 1; got updates: {updates:?}"
+        );
+        assert_eq!(latest[0].backdrop_mode, LiveBackdropMode::SolidFill);
+        assert!(latest[0].backdrop_patch.is_none());
+        assert_eq!(latest[0].translated_text, "dịch: PAGE_TWO");
+
+        handle.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn coordinator_rerenders_stale_pref_outcome_without_overwriting_newer_page() -> TestResult {
+        let bubble = PhysicalRect {
+            x: 16,
+            y: 16,
+            width: 80,
+            height: 32,
+        };
+        let page1 = frame_with_bubble(160, 120, bubble, 245);
+        let page2 = frame_with_bubble(160, 120, bubble, 30);
+        let sig1 = FrameSignature::from_frame(&page1).ok_or("missing sig1")?;
+        let sig2 = FrameSignature::from_frame(&page2).ok_or("missing sig2")?;
+
+        let cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
+        let cache = Arc::new(Mutex::new(BubbleRenderCache::new()));
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+        let in_flight: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+        let mut coordinator = LiveCoordinatorState::new(cfg.clone(), Arc::clone(&cache), ui_tx);
+
+        let p1_block = TextBlock {
+            bbox: bubble,
+            lines: vec![bubble],
+            text: "PAGE_ONE".to_owned(),
+            is_vertical: false,
+        };
+        let p1_pairs = vec![(p1_block, "trang 1".to_owned())];
+        let p1_rendered = render_pairs_with_cache(
+            &page1,
+            &p1_pairs,
+            &cfg,
+            LiveBackdropMode::Erase,
+            true,
+            "counting",
+            "counting",
+            &cache,
+        );
+        coordinator.on_pipeline_event(
+            PipelineEvent::Succeeded {
+                gen_id: 1,
+                sig: sig1,
+                outcome: RenderedOutcome {
+                    settled: SettledPage {
+                        frame: page1,
+                        pairs: p1_pairs,
+                        cache_provider: "counting".to_owned(),
+                        provider_name: "counting".to_owned(),
+                        vision_fallback_notice: false,
+                    },
+                    used_prefs: (LiveBackdropMode::Erase, true),
+                    blocks: p1_rendered,
+                    status_text: "p1".to_owned(),
+                },
+            },
+            1,
+            &in_flight,
+            None,
+        );
+
+        // Failure Mode A + B:
+        // 1) Page 2 finished rendering under old prefs (Erase, true), then update_render_prefs
+        //    switches to (SolidFill, false) before coordinator processes Page 2 completion.
+        let p2_block = TextBlock {
+            bbox: bubble,
+            lines: vec![bubble],
+            text: "PAGE_TWO".to_owned(),
+            is_vertical: false,
+        };
+        let p2_pairs = vec![(p2_block, "trang 2".to_owned())];
+        let p2_stale_rendered = render_pairs_with_cache(
+            &page2,
+            &p2_pairs,
+            &cfg,
+            LiveBackdropMode::Erase,
+            true,
+            "counting",
+            "counting",
+            &cache,
+        );
+
+        coordinator.on_render_prefs_changed(LiveBackdropMode::SolidFill, false);
+        coordinator.on_pipeline_event(
+            PipelineEvent::Succeeded {
+                gen_id: 2,
+                sig: sig2,
+                outcome: RenderedOutcome {
+                    settled: SettledPage {
+                        frame: page2,
+                        pairs: p2_pairs,
+                        cache_provider: "counting".to_owned(),
+                        provider_name: "counting".to_owned(),
+                        vision_fallback_notice: false,
+                    },
+                    used_prefs: (LiveBackdropMode::Erase, true),
+                    blocks: p2_stale_rendered,
+                    status_text: "p2-stale".to_owned(),
+                },
+            },
+            2,
+            &in_flight,
+            None,
+        );
+
+        let mut emitted = Vec::new();
+        while let Ok(ev) = ui_rx.try_recv() {
+            if let UiEvent::LiveBlocksUpdated { blocks, .. } = ev {
+                emitted.push(blocks);
+            }
+        }
+        let final_blocks = emitted.last().ok_or("expected LiveBlocksUpdated events")?;
+        assert_eq!(final_blocks.len(), 1);
+        assert_eq!(final_blocks[0].original_text, "PAGE_TWO");
+        assert_eq!(final_blocks[0].backdrop_mode, LiveBackdropMode::SolidFill);
+        assert!(final_blocks[0].backdrop_patch.is_none());
+        assert_eq!(final_blocks[0].translated_text, "trang 2");
+
+        // Subsequent pref toggle must also re-render Page 2 (not Page 1).
+        coordinator.on_render_prefs_changed(LiveBackdropMode::Blur, true);
+        let ev = ui_rx
+            .try_recv()
+            .map_err(|e| format!("missing blur event: {e}"))?;
+        match ev {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].original_text, "PAGE_TWO");
+                assert_eq!(blocks[0].backdrop_mode, LiveBackdropMode::Blur);
+                assert!(blocks[0].backdrop_patch.is_some());
+                assert_eq!(blocks[0].translated_text, "TRANG 2");
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+
+        // Direct pending_prefs passed to on_pipeline_event re-renders Page 3 in one emission,
+        // and stale generation events (gen_id != active_gen) are discarded cleanly.
+        let page3 = frame_with_bubble(160, 120, bubble, 120);
+        let sig3 = FrameSignature::from_frame(&page3).ok_or("missing sig3")?;
+        let p3_block = TextBlock {
+            bbox: bubble,
+            lines: vec![bubble],
+            text: "PAGE_THREE".to_owned(),
+            is_vertical: false,
+        };
+        let p3_pairs = vec![(p3_block, "trang 3".to_owned())];
+        let p3_stale_rendered = render_pairs_with_cache(
+            &page3,
+            &p3_pairs,
+            &cfg,
+            LiveBackdropMode::Blur,
+            true,
+            "counting",
+            "counting",
+            &cache,
+        );
+        coordinator.on_pipeline_event(
+            PipelineEvent::Succeeded {
+                gen_id: 2, // stale compared to active_gen = 3
+                sig: sig3.clone(),
+                outcome: RenderedOutcome {
+                    settled: SettledPage {
+                        frame: page3.clone(),
+                        pairs: p3_pairs.clone(),
+                        cache_provider: "counting".to_owned(),
+                        provider_name: "counting".to_owned(),
+                        vision_fallback_notice: false,
+                    },
+                    used_prefs: (LiveBackdropMode::Blur, true),
+                    blocks: p3_stale_rendered.clone(),
+                    status_text: "stale-gen".to_owned(),
+                },
+            },
+            3,
+            &in_flight,
+            None,
+        );
+        assert!(
+            ui_rx.try_recv().is_err(),
+            "stale generation completion must not emit LiveBlocksUpdated"
+        );
+
+        coordinator.on_pipeline_event(
+            PipelineEvent::Succeeded {
+                gen_id: 3,
+                sig: sig3,
+                outcome: RenderedOutcome {
+                    settled: SettledPage {
+                        frame: page3,
+                        pairs: p3_pairs,
+                        cache_provider: "counting".to_owned(),
+                        provider_name: "counting".to_owned(),
+                        vision_fallback_notice: false,
+                    },
+                    used_prefs: (LiveBackdropMode::Blur, true),
+                    blocks: p3_stale_rendered,
+                    status_text: "p3-old-prefs".to_owned(),
+                },
+            },
+            3,
+            &in_flight,
+            Some((LiveBackdropMode::SolidFill, false)),
+        );
+        let ev3 = ui_rx
+            .try_recv()
+            .map_err(|e| format!("missing Page 3 event: {e}"))?;
+        match ev3 {
+            UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0].original_text, "PAGE_THREE");
+                assert_eq!(blocks[0].backdrop_mode, LiveBackdropMode::SolidFill);
+                assert!(blocks[0].backdrop_patch.is_none());
+                assert_eq!(blocks[0].translated_text, "trang 3");
+            }
+            other => return Err(format!("unexpected event: {other:?}").into()),
+        }
+
+        Ok(())
     }
 }
