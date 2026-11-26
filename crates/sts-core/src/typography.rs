@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 
 use crate::backdrop::ExtractedMasks;
-use crate::bubbles::contrasting_text_color;
 use crate::geometry::PhysicalRect;
 use crate::types::{CaptureFrame, FontStyleClass};
 
@@ -42,6 +41,12 @@ const THICK_SFX_MEAN_DEPTH: f32 = 1.65;
 
 /// Minimum WCAG contrast ratio enforced when `!has_stroke`.
 const WCAG_MIN_CONTRAST_RATIO: f32 = 3.6;
+
+/// High-contrast dark ink candidate (`#111827`) used by WCAG fallback selection.
+const DARK_TEXT_RGBA: [u8; 4] = [17, 24, 39, 255];
+
+/// High-contrast light ink candidate (`#F8FAFC`) used by WCAG fallback selection.
+const LIGHT_TEXT_RGBA: [u8; 4] = [248, 250, 252, 255];
 
 /// Minimum forward shear (`-mu_11 / mu_02`) across glyph components to classify text as italic.
 const ITALIC_SLANT_MIN: f32 = 0.11;
@@ -99,7 +104,7 @@ pub fn analyze_typography(
     let bg_rgb = [border_bg[0], border_bg[1], border_bg[2]];
 
     let fallback = || TypographyProfile {
-        text_rgba: contrasting_text_color(border_bg),
+        text_rgba: wcag_contrasting_text_color(border_bg),
         has_stroke: false,
         stroke_rgba: [0, 0, 0, 0],
         stroke_width_px: 0.0,
@@ -142,7 +147,7 @@ pub fn analyze_typography(
     let raw_text_rgba = [raw_text_rgb[0], raw_text_rgb[1], raw_text_rgb[2], 255];
     let text_rgba =
         if !has_stroke && wcag_contrast_ratio(raw_text_rgba, border_bg) < WCAG_MIN_CONTRAST_RATIO {
-            contrasting_text_color(border_bg)
+            wcag_contrasting_text_color(border_bg)
         } else {
             raw_text_rgba
         };
@@ -752,6 +757,16 @@ fn wcag_contrast_ratio(a: [u8; 4], b: [u8; 4]) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+fn wcag_contrasting_text_color(bg_rgba: [u8; 4]) -> [u8; 4] {
+    let dark_contrast = wcag_contrast_ratio(DARK_TEXT_RGBA, bg_rgba);
+    let light_contrast = wcag_contrast_ratio(LIGHT_TEXT_RGBA, bg_rgba);
+    if dark_contrast >= light_contrast {
+        DARK_TEXT_RGBA
+    } else {
+        LIGHT_TEXT_RGBA
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1170,5 +1185,72 @@ mod tests {
         assert_eq!(profile.stroke_width_px, 0.0);
         assert!(profile.initial_font_px.is_finite() && profile.initial_font_px >= 9.0);
         assert!(wcag_contrast_ratio(profile.text_rgba, [20, 20, 20, 255]) >= 3.6);
+    }
+
+    #[test]
+    fn wcag_fallback_selects_higher_contrast_candidate_on_mid_gray_and_saturated_green()
+    -> Result<(), String> {
+        let empty_frame = CaptureFrame {
+            width: 0,
+            height: 0,
+            scale_factor: 1.0,
+            rgba: Vec::new(),
+        };
+        let empty_masks = ExtractedMasks {
+            patch_rect: PhysicalRect::default(),
+            union_box: PhysicalRect::default(),
+            core_mask: Vec::new(),
+            erase_mask: Vec::new(),
+            erase_band_mask: Vec::new(),
+        };
+
+        for (bg, low_ink) in [
+            ([135, 135, 135, 255], [170, 170, 170, 255]),
+            ([0, 195, 0, 255], [0, 155, 0, 255]),
+        ] {
+            // Malformed/empty fallback path must still guarantee WCAG >= 3.6.
+            let empty_profile = analyze_typography(&empty_frame, &[], &empty_masks, bg);
+            let empty_contrast = wcag_contrast_ratio(empty_profile.text_rgba, bg);
+            assert!(
+                empty_contrast >= 3.6,
+                "expected empty fallback contrast >= 3.6 on {bg:?}, got {empty_contrast} ({:?})",
+                empty_profile.text_rgba
+            );
+            assert_eq!(empty_profile.text_rgba, [17, 24, 39, 255]);
+
+            // Low-contrast unstroked ink path must also trigger WCAG >= 3.6 fallback.
+            let mut frame = solid_frame(160, 64, bg);
+            let line = PhysicalRect {
+                x: 16,
+                y: 16,
+                width: 128,
+                height: 30,
+            };
+            for gx in [28_u32, 48, 68, 88] {
+                fill_rect(
+                    &mut frame,
+                    PhysicalRect {
+                        x: gx,
+                        y: 20,
+                        width: 3,
+                        height: 22,
+                    },
+                    low_ink,
+                );
+            }
+            let masks = extract_text_masks(&frame, &[line])
+                .ok_or_else(|| format!("extract_text_masks returned None for {bg:?}"))?;
+            let profile = analyze_typography(&frame, &[line], &masks, bg);
+            assert!(!profile.has_stroke);
+            let contrast = wcag_contrast_ratio(profile.text_rgba, bg);
+            assert!(
+                contrast >= 3.6,
+                "expected low-contrast fallback >= 3.6 on {bg:?}, got {contrast} ({:?})",
+                profile.text_rgba
+            );
+            assert_eq!(profile.text_rgba, [17, 24, 39, 255]);
+        }
+
+        Ok(())
     }
 }
