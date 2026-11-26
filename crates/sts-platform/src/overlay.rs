@@ -196,7 +196,7 @@ pub(crate) fn compute_win32_ex_style(current_ex_style: isize, style: OverlayStyl
         let click_through_flags = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as isize;
         current_ex_style | click_through_flags | toolwindow
     } else {
-        let non_clickable_flags = (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as isize;
+        let non_clickable_flags = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as isize;
         (current_ex_style | toolwindow) & !non_clickable_flags
     }
 }
@@ -208,9 +208,10 @@ fn apply_windows_overlay_style(
 ) -> Result<(), PlatformError> {
     use windows_sys::Win32::Foundation::{GetLastError, HWND, SetLastError};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity, SetWindowLongPtrW,
-        SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, LWA_ALPHA,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes,
+        SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
+        WDA_NONE,
     };
 
     let raw_hwnd = match handle {
@@ -277,6 +278,20 @@ fn apply_windows_overlay_style(
                     "SetWindowLongPtrW(GWL_EXSTYLE) failed with Win32 error {err}"
                 )));
             }
+        }
+    }
+
+    if style.click_through {
+        // SAFETY: `hwnd` is a validated live Win32 window handle with `WS_EX_LAYERED` set above.
+        // Setting `LWA_ALPHA` to 255 ensures Win32 does not leave the newly layered window at alpha
+        // 0 (completely invisible) while keeping `WS_EX_TRANSPARENT` click-through active.
+        let layered_ok = unsafe { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) };
+        if layered_ok == 0 {
+            // SAFETY: `GetLastError` reads only the calling thread's Win32 last-error code.
+            let err = unsafe { GetLastError() };
+            return Err(PlatformError::OverlayStyleFailed(format!(
+                "SetLayeredWindowAttributes(LWA_ALPHA, 255) failed with Win32 error {err}"
+            )));
         }
     }
 
@@ -731,5 +746,6 @@ mod tests {
         assert_ne!(panel_bits & (WS_EX_TOOLWINDOW as isize), 0);
         assert_eq!(panel_bits & (WS_EX_TRANSPARENT as isize), 0);
         assert_eq!(panel_bits & (WS_EX_NOACTIVATE as isize), 0);
+        assert_eq!(panel_bits & (WS_EX_LAYERED as isize), 0);
     }
 }

@@ -411,7 +411,10 @@ async fn run_page_pipeline(
         .recognize(&cropped, config.ocr_pack, config.ocr_tier)
         .await
     {
-        Ok(lines) => lines,
+        Ok(lines) => {
+            tracing::info!(line_count = lines.len(), "live OCR pass completed");
+            lines
+        }
         Err(err) => {
             if current_gen.load(Ordering::SeqCst) == my_gen {
                 tracing::warn!(error = %err, "live OCR pass failed");

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use raw_window_handle::HasWindowHandle;
 use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
-use sts_core::config::{AppConfig, SecretSlot};
+use sts_core::config::{AppConfig, HotkeyConfig, SecretSlot};
 use sts_core::geometry::{LogicalRect, MonitorGeometry, PhysicalRect};
 use sts_core::types::{
     CaptureFrame, ExecutionDevice, LiveDisplayMode, OcrLanguagePack, OcrModelTier,
@@ -38,6 +38,10 @@ pub struct UiWindows {
     pub live_panel: LivePanelWindow,
     pub live_controls: LiveControlsWindow,
 }
+
+/// Callback invoked on the main Slint UI thread to re-register OS global hotkeys after Settings
+/// changes. Returns an optional Vietnamese warning summary if any shortcut failed registration.
+pub type HotkeyReloader = Arc<dyn Fn(&HotkeyConfig) -> Option<String> + Send + Sync>;
 
 #[derive(Debug, Clone)]
 struct LiveUiRuntime {
@@ -664,6 +668,20 @@ fn resolve_offline_import_dir(pack_id: &str, tier_id: &str) -> PathBuf {
     base.join("offline_import").join(pack_id).join(tier_id)
 }
 
+fn focus_window_deferred<C>(window_weak: slint::Weak<C>)
+where
+    C: ComponentHandle + 'static,
+{
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(comp) = window_weak.upgrade() {
+            comp.window()
+                .with_winit_window(|winit_window: &winit::window::Window| {
+                    winit_window.focus_window();
+                });
+        }
+    });
+}
+
 fn apply_native_overlay_style<C>(
     window_weak: slint::Weak<C>,
     style: OverlayStyle,
@@ -675,8 +693,11 @@ fn apply_native_overlay_style<C>(
     let try_apply = move |comp: &C, cfg: &Arc<dyn OverlayWindowConfigurator>| -> bool {
         comp.window()
             .with_winit_window(|winit_window: &winit::window::Window| {
-                // Set winit hit-test state first so subsequent native Win32/X11 extended styles
-                // (WS_EX_LAYERED | WS_EX_TRANSPARENT | WDA_EXCLUDEFROMCAPTURE / XShape) stay intact.
+                // On Windows, `winit_window.set_cursor_hittest` queues an asynchronous
+                // `SetWindowLongW(GWL_EXSTYLE, ...)` on `thread_executor` that races with and
+                // clobbers our native Win32 flags (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) and
+                // re-applies `WS_EX_LAYERED` without `SetLayeredWindowAttributes(..., 255)`.
+                #[cfg(not(target_os = "windows"))]
                 if let Err(err) = winit_window.set_cursor_hittest(!style.click_through) {
                     tracing::debug!(
                         window = window_label,
@@ -694,6 +715,12 @@ fn apply_native_overlay_style<C>(
                                 error = %err,
                                 "failed to apply native overlay window style"
                             );
+                        } else {
+                            tracing::debug!(
+                                window = window_label,
+                                ?style,
+                                "applied native overlay window style"
+                            );
                         }
                     }
                     Err(err) => {
@@ -708,16 +735,17 @@ fn apply_native_overlay_style<C>(
             .is_some()
     };
 
-    if let Some(comp) = window_weak.upgrade()
-        && !try_apply(&comp, configurator)
-    {
-        let cfg_retry = Arc::clone(configurator);
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(comp_retry) = window_weak.upgrade() {
-                let _ = try_apply(&comp_retry, &cfg_retry);
-            }
-        });
+    if let Some(comp) = window_weak.upgrade() {
+        let _ = try_apply(&comp, configurator);
     }
+    // Always schedule one deferred pass right after `show()` so winit's own visibility/creation
+    // completion cannot overwrite `GWL_EXSTYLE`, `SetLayeredWindowAttributes`, or `TOPMOST`.
+    let cfg_retry = Arc::clone(configurator);
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(comp_retry) = window_weak.upgrade() {
+            let _ = try_apply(&comp_retry, &cfg_retry);
+        }
+    });
 }
 
 fn position_live_inplace_window(
@@ -746,8 +774,8 @@ fn position_live_controls_window(
     } else {
         1.0
     };
-    let pill_w = (480.0 * scale).round() as i32;
-    let pill_h = (56.0 * scale).round() as i32;
+    let pill_w = (500.0 * scale).round() as i32;
+    let pill_h = (86.0 * scale).round() as i32;
     let margin = (12.0 * scale).round() as i32;
 
     let mon_w = i32::try_from(monitor.width).unwrap_or(1920);
@@ -1116,10 +1144,30 @@ macro_rules! bind_app_actions {
 /// via `slint::invoke_from_event_loop`.
 pub fn setup_ui_bridge(
     cmd_tx: UnboundedSender<AppCommand>,
+    ui_rx: UnboundedReceiver<UiEvent>,
+    initial_config: &AppConfig,
+    initial_statuses: &[PackInstallStatus],
+    overlay_configurator: Arc<dyn OverlayWindowConfigurator>,
+) -> anyhow::Result<UiWindows> {
+    setup_ui_bridge_with_hotkey_reloader(
+        cmd_tx,
+        ui_rx,
+        initial_config,
+        initial_statuses,
+        overlay_configurator,
+        None,
+    )
+}
+
+/// Initializes all 6 Slint windows with an optional main-thread [`HotkeyReloader`] invoked when
+/// [`UiEvent::ReloadHotkeys`] arrives.
+pub fn setup_ui_bridge_with_hotkey_reloader(
+    cmd_tx: UnboundedSender<AppCommand>,
     mut ui_rx: UnboundedReceiver<UiEvent>,
     initial_config: &AppConfig,
     initial_statuses: &[PackInstallStatus],
     overlay_configurator: Arc<dyn OverlayWindowConfigurator>,
+    hotkey_reloader: Option<HotkeyReloader>,
 ) -> anyhow::Result<UiWindows> {
     let snip_overlay = SnipOverlayWindow::new()?;
     let first_run_ocr = FirstRunOcrWindow::new()?;
@@ -1179,9 +1227,17 @@ pub fn setup_ui_bridge(
             let last_cfg = Arc::clone(&last_config);
             let live_rt = Arc::clone(&live_runtime);
             let overlay_cfg = Arc::clone(&overlay_configurator);
+            let hk_reloader = hotkey_reloader.clone();
 
             let _ = slint::invoke_from_event_loop(move || {
-                apply_ui_event(event, &handles, &last_cfg, &live_rt, &overlay_cfg);
+                apply_ui_event(
+                    event,
+                    &handles,
+                    &last_cfg,
+                    &live_rt,
+                    &overlay_cfg,
+                    hk_reloader.as_ref(),
+                );
             });
         }
     });
@@ -1246,13 +1302,23 @@ fn show_snip_window_with_mode(
     state.set_ai_answer(SharedString::default());
     state.set_ai_streaming(false);
 
-    snip.window()
-        .set_position(slint::PhysicalPosition::new(monitor.x, monitor.y));
-    snip.window().set_size(slint::PhysicalSize::new(
-        monitor.width.max(1),
-        monitor.height.max(1),
-    ));
+    let pos = slint::PhysicalPosition::new(monitor.x, monitor.y);
+    let size = slint::PhysicalSize::new(monitor.width.max(1), monitor.height.max(1));
+    snip.window().set_position(pos);
+    snip.window().set_size(size);
     let _ = snip.show();
+
+    let snip_weak = snip.as_weak();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(comp) = snip_weak.upgrade() {
+            comp.window().set_position(pos);
+            comp.window().set_size(size);
+            comp.window()
+                .with_winit_window(|winit_window: &winit::window::Window| {
+                    winit_window.focus_window();
+                });
+        }
+    });
 }
 
 fn apply_ui_event(
@@ -1261,6 +1327,7 @@ fn apply_ui_event(
     last_config: &Arc<Mutex<AppConfig>>,
     live_runtime: &Arc<Mutex<LiveUiRuntime>>,
     overlay_configurator: &Arc<dyn OverlayWindowConfigurator>,
+    hotkey_reloader: Option<&HotkeyReloader>,
 ) {
     match event {
         UiEvent::ShowSnipOverlay { monitor, frame } => {
@@ -1437,6 +1504,7 @@ fn apply_ui_event(
                     pack_to_id(pack)
                 )));
                 let _ = first_run.show();
+                focus_window_deferred(handles.first_run.clone());
             }
         }
 
@@ -1498,6 +1566,7 @@ fn apply_ui_event(
                 state.set_settings_active_tab(tab.clamp(0, 4));
                 state.set_settings_save_status(SharedString::default());
                 let _ = settings.show();
+                focus_window_deferred(handles.settings.clone());
             }
             if let Some(snip) = handles.snip.upgrade() {
                 let state = snip.global::<AppState>();
@@ -1864,6 +1933,17 @@ fn apply_ui_event(
             }
         }
 
+        UiEvent::ReloadHotkeys(hotkeys) => {
+            if let Some(reloader) = hotkey_reloader
+                && let Some(warning) = reloader(&hotkeys)
+                && let Some(settings) = handles.settings.upgrade()
+            {
+                settings
+                    .global::<AppState>()
+                    .set_settings_save_status(SharedString::from(warning));
+            }
+        }
+
         UiEvent::ShowToast { message } => {
             if let Some(snip) = handles.snip.upgrade() {
                 snip.global::<AppState>()
@@ -1876,6 +1956,12 @@ fn apply_ui_event(
             }
             if let Some(panel) = handles.live_panel.upgrade() {
                 let state = panel.global::<AppState>();
+                if state.get_live_active() {
+                    state.set_live_status_text(SharedString::from(message.as_str()));
+                }
+            }
+            if let Some(controls) = handles.live_controls.upgrade() {
+                let state = controls.global::<AppState>();
                 if state.get_live_active() {
                     state.set_live_status_text(SharedString::from(message));
                 }

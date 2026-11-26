@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use oar_ocr::core::config::{OrtExecutionProvider, OrtSessionConfig};
@@ -37,6 +37,12 @@ pub trait OcrEngine: Send + Sync {
         pack: OcrLanguagePack,
         tier: OcrModelTier,
     ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>>;
+
+    /// Updates the execution device (`Auto` / `Cpu` / `DirectMl`) and clears cached sessions so
+    /// subsequent OCR passes pick up the newly selected device without restarting.
+    fn reconfigure_device<'a>(&'a self, _device: ExecutionDevice) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// A loaded synchronous OCR session whose drop releases ONNX Runtime memory.
@@ -56,6 +62,9 @@ pub trait OcrSessionFactory: Send + Sync + 'static {
         pack: OcrLanguagePack,
         tier: OcrModelTier,
     ) -> Result<Self::Session, OcrError>;
+
+    /// Updates the factory's execution device preference for future [`Self::load_session`] calls.
+    fn set_device(&self, _device: ExecutionDevice) {}
 }
 
 /// Loaded `oar-ocr` ONNX Runtime pipeline session.
@@ -89,14 +98,17 @@ impl OcrSession for OarOcrSession {
 #[derive(Debug, Clone)]
 pub struct OarOcrEngine {
     store: ModelStore,
-    device: ExecutionDevice,
+    device: Arc<RwLock<ExecutionDevice>>,
 }
 
 impl OarOcrEngine {
     /// Creates an engine reading installed packs from `store` and executing on `device`.
     #[must_use]
-    pub const fn new(store: ModelStore, device: ExecutionDevice) -> Self {
-        Self { store, device }
+    pub fn new(store: ModelStore, device: ExecutionDevice) -> Self {
+        Self {
+            store,
+            device: Arc::new(RwLock::new(device)),
+        }
     }
 
     /// Returns the configured model store.
@@ -105,10 +117,21 @@ impl OarOcrEngine {
         &self.store
     }
 
-    /// Returns the configured execution device preference.
+    /// Returns the currently configured execution device preference.
     #[must_use]
-    pub const fn device(&self) -> ExecutionDevice {
-        self.device
+    pub fn device(&self) -> ExecutionDevice {
+        match self.device.read() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    /// Updates the execution device preference shared across clones of this engine.
+    pub fn set_device(&self, device: ExecutionDevice) {
+        match self.device.write() {
+            Ok(mut guard) => *guard = device,
+            Err(poisoned) => *poisoned.into_inner() = device,
+        }
     }
 
     fn build_pipeline(paths: &PackFilePaths, config: OrtSessionConfig) -> Result<OAROCR, OcrError> {
@@ -131,18 +154,19 @@ impl OcrSessionFactory for OarOcrEngine {
             return Err(OcrError::ModelNotInstalled(pack, tier));
         }
 
+        let device = self.device();
         let paths = self.store.pack_paths(pack, tier);
-        let primary_cfg = build_ort_session_config(self.device);
+        let primary_cfg = build_ort_session_config(device);
 
         let pipeline = match Self::build_pipeline(&paths, primary_cfg) {
             Ok(pipeline) => pipeline,
-            Err(primary_err) if self.device != ExecutionDevice::Cpu => {
+            Err(primary_err) if device != ExecutionDevice::Cpu => {
                 // On Windows, DirectML initialization can fail on headless/unsupported GPUs;
                 // fall back gracefully to CPU execution instead of failing OCR outright.
                 tracing::warn!(
                     ?pack,
                     ?tier,
-                    device = ?self.device,
+                    ?device,
                     error = %primary_err,
                     "primary OCR execution provider failed; falling back to CPU"
                 );
@@ -152,8 +176,12 @@ impl OcrSessionFactory for OarOcrEngine {
             Err(err) => return Err(err),
         };
 
-        tracing::info!(?pack, ?tier, device = ?self.device, "loaded PP-OCRv5 session");
+        tracing::info!(?pack, ?tier, ?device, "loaded PP-OCRv5 session");
         Ok(OarOcrSession { pipeline })
+    }
+
+    fn set_device(&self, device: ExecutionDevice) {
+        OarOcrEngine::set_device(self, device);
     }
 }
 
@@ -174,6 +202,12 @@ impl OcrEngine for OarOcrEngine {
             })
             .await
             .map_err(|err| OcrError::InferenceFailed(format!("OCR worker task failed: {err}")))?
+        })
+    }
+
+    fn reconfigure_device<'a>(&'a self, device: ExecutionDevice) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.set_device(device);
         })
     }
 }
@@ -345,6 +379,18 @@ impl<B: OcrSessionFactory> OcrEngine for IdleManagedOcrEngine<B> {
             }
 
             Ok(lines)
+        })
+    }
+
+    fn reconfigure_device<'a>(&'a self, device: ExecutionDevice) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.backend.set_device(device);
+            let unloaded = self.unload_all().await;
+            tracing::info!(
+                ?device,
+                unloaded,
+                "reconfigured OCR execution device and cleared cached sessions"
+            );
         })
     }
 }
@@ -704,6 +750,31 @@ mod tests {
         assert_eq!(managed.unload_all().await, 1);
         assert_eq!(managed.loaded_sessions_count().await, 0);
         assert_eq!(drop_count.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reconfigure_device_updates_backend_and_unloads_cached_sessions() -> TestResult {
+        let tmp = TempDir::new()?;
+        let store = ModelStore::new(tmp.path().to_path_buf());
+        let engine = OarOcrEngine::new(store, ExecutionDevice::Auto);
+        let cloned = engine.clone();
+        assert_eq!(engine.device(), ExecutionDevice::Auto);
+        engine.reconfigure_device(ExecutionDevice::Cpu).await;
+        assert_eq!(engine.device(), ExecutionDevice::Cpu);
+        assert_eq!(cloned.device(), ExecutionDevice::Cpu);
+
+        let (factory, _, drop_count) = FakeSessionFactory::new();
+        let managed: Arc<dyn OcrEngine> = Arc::new(IdleManagedOcrEngine::new(factory));
+        let _ = managed
+            .recognize(
+                &sample_frame(),
+                OcrLanguagePack::CjkEn,
+                OcrModelTier::Mobile,
+            )
+            .await?;
+        managed.reconfigure_device(ExecutionDevice::DirectMl).await;
+        assert_eq!(drop_count.load(Ordering::SeqCst), 1);
         Ok(())
     }
 

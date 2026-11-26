@@ -1,6 +1,12 @@
 //! Desktop binary entrypoint for `square-to-search`.
 
-use std::sync::Arc;
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::cell::RefCell;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use slint::ComponentHandle;
@@ -9,9 +15,11 @@ use sts_app::state::{
     AppCommand, AppController, AppServices, DefaultProviderBuilder, PackDownloader,
     ProviderBuilder, VisualSearcher, load_provider_secrets,
 };
-use sts_app::ui_bridge::{apply_keyring_status_to_app_state, setup_ui_bridge};
+use sts_app::ui_bridge::{
+    HotkeyReloader, apply_keyring_status_to_app_state, setup_ui_bridge_with_hotkey_reloader,
+};
 use sts_core::cache::TranslationCache;
-use sts_core::config::ConfigStore;
+use sts_core::config::{ConfigStore, HotkeyConfig};
 use sts_ocr::downloader::ModelDownloader;
 use sts_ocr::engine::{IdleManagedOcrEngine, OarOcrEngine, OcrEngine};
 use sts_ocr::manifest::{ModelManifest, ModelStore};
@@ -28,8 +36,96 @@ use sts_translate::{CachedFallbackTranslator, ProviderSecrets, Translator};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
 
+const MAX_LOG_FILE_BYTES: u64 = 1_048_576;
+
+struct TeeMakeWriter {
+    file: Option<Arc<StdMutex<File>>>,
+}
+
+impl TeeMakeWriter {
+    fn open_default_log() -> Option<PathBuf> {
+        let models_dir = ModelStore::default_os_dir().ok()?;
+        let data_dir = models_dir.parent().unwrap_or(&models_dir);
+        Some(data_dir.join("sts-app.log"))
+    }
+
+    fn new(path: Option<PathBuf>) -> Self {
+        let file = path.and_then(|log_path| {
+            if let Some(parent) = log_path.parent() {
+                fs::create_dir_all(parent).ok()?;
+            }
+            let truncate = fs::metadata(&log_path)
+                .map(|m| m.len() > MAX_LOG_FILE_BYTES)
+                .unwrap_or(false);
+            let opened = if truncate {
+                OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&log_path)
+                    .ok()?
+            } else {
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)
+                    .ok()?
+            };
+            Some(Arc::new(StdMutex::new(opened)))
+        });
+        Self { file }
+    }
+}
+
+struct TeeWriter {
+    file: Option<Arc<StdMutex<File>>>,
+    stderr: io::Stderr,
+}
+
+impl Write for TeeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _ = self.stderr.write_all(buf);
+        if let Some(file_lock) = &self.file {
+            let mut guard = match file_lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let _ = guard.write_all(buf);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let _ = self.stderr.flush();
+        if let Some(file_lock) = &self.file {
+            let mut guard = match file_lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let _ = guard.flush();
+        }
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TeeMakeWriter {
+    type Writer = TeeWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        TeeWriter {
+            file: self.file.clone(),
+            stderr: io::stderr(),
+        }
+    }
+}
+
 fn init_tracing() {
-    let _ = tracing_subscriber::fmt().with_target(false).try_init();
+    let make_writer = TeeMakeWriter::new(TeeMakeWriter::open_default_log());
+    let _ = tracing_subscriber::fmt()
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(make_writer)
+        .try_init();
 }
 
 fn select_slint_winit_backend() {
@@ -44,12 +140,45 @@ fn select_slint_winit_backend() {
     }
 }
 
+fn hotkey_bindings_from_config(hotkeys: &HotkeyConfig) -> [HotkeyBinding; 3] {
+    [
+        HotkeyBinding::new(
+            HotkeyAction::SquareToSearch,
+            hotkeys.square_to_search.clone(),
+        ),
+        HotkeyBinding::new(
+            HotkeyAction::ToggleLiveTranslate,
+            hotkeys.toggle_live_translate.clone(),
+        ),
+        HotkeyBinding::new(
+            HotkeyAction::ToggleLiveVisibility,
+            hotkeys.toggle_live_visibility.clone(),
+        ),
+    ]
+}
+
+thread_local! {
+    static MAIN_THREAD_HOTKEYS: RefCell<Option<GlobalHotkeyService>> = const { RefCell::new(None) };
+}
+
+struct MainThreadHotkeyGuard;
+
+impl Drop for MainThreadHotkeyGuard {
+    fn drop(&mut self) {
+        MAIN_THREAD_HOTKEYS.with(|slot| {
+            let _ = slot.borrow_mut().take();
+        });
+    }
+}
+
 fn spawn_tray_forwarder(cmd_tx: UnboundedSender<AppCommand>) -> Option<TrayService> {
     let (tray_tx, mut tray_rx) = tokio::sync::mpsc::unbounded_channel::<TrayCommand>();
     match TrayService::new(tray_tx) {
         Ok(tray) => {
+            tracing::info!("system tray initialized");
             tokio::spawn(async move {
                 while let Some(tray_cmd) = tray_rx.recv().await {
+                    tracing::info!(?tray_cmd, "received system tray command");
                     let mapped = match tray_cmd {
                         TrayCommand::SquareToSearch => AppCommand::TriggerSquareToSearch,
                         TrayCommand::ToggleLiveTranslate => AppCommand::ToggleLiveTranslate,
@@ -93,6 +222,7 @@ fn spawn_hotkey_forwarder(
             let warning = report.warning_summary_vi();
             tokio::spawn(async move {
                 while let Some(action) = hk_rx.recv().await {
+                    tracing::info!(?action, "received global hotkey action");
                     let mapped = match action {
                         HotkeyAction::SquareToSearch => AppCommand::TriggerSquareToSearch,
                         HotkeyAction::ToggleLiveTranslate => AppCommand::ToggleLiveTranslate,
@@ -224,20 +354,7 @@ fn main() -> anyhow::Result<()> {
     let (cmd_tx, ui_rx, _controller_handle) = AppController::spawn(services)?;
 
     let _tray_service = spawn_tray_forwarder(cmd_tx.clone());
-    let hotkey_bindings = [
-        HotkeyBinding::new(
-            HotkeyAction::SquareToSearch,
-            initial_config.hotkeys.square_to_search.clone(),
-        ),
-        HotkeyBinding::new(
-            HotkeyAction::ToggleLiveTranslate,
-            initial_config.hotkeys.toggle_live_translate.clone(),
-        ),
-        HotkeyBinding::new(
-            HotkeyAction::ToggleLiveVisibility,
-            initial_config.hotkeys.toggle_live_visibility.clone(),
-        ),
-    ];
+    let hotkey_bindings = hotkey_bindings_from_config(&initial_config.hotkeys);
 
     #[cfg(target_os = "linux")]
     let _wayland_shortcuts_portal = if display_server.is_wayland() {
@@ -263,23 +380,57 @@ fn main() -> anyhow::Result<()> {
     };
 
     #[cfg(target_os = "linux")]
-    let (_hotkey_service, hotkey_warning) = if _wayland_shortcuts_portal.is_none() {
+    let (hotkey_service, hotkey_warning) = if _wayland_shortcuts_portal.is_none() {
         spawn_hotkey_forwarder(cmd_tx.clone(), &hotkey_bindings)
     } else {
         (None, None)
     };
     #[cfg(not(target_os = "linux"))]
-    let (_hotkey_service, hotkey_warning) =
-        spawn_hotkey_forwarder(cmd_tx.clone(), &hotkey_bindings);
+    let (hotkey_service, hotkey_warning) = spawn_hotkey_forwarder(cmd_tx.clone(), &hotkey_bindings);
+
+    MAIN_THREAD_HOTKEYS.with(|slot| {
+        *slot.borrow_mut() = hotkey_service;
+    });
+    let _hotkey_guard = MainThreadHotkeyGuard;
+    let hotkey_reloader: HotkeyReloader = Arc::new(|hotkeys: &HotkeyConfig| {
+        let bindings = hotkey_bindings_from_config(hotkeys);
+        MAIN_THREAD_HOTKEYS.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let service = guard.as_mut()?;
+            match service.register_bindings_best_effort(&bindings) {
+                Ok(report) => {
+                    for failure in &report.failed {
+                        tracing::warn!(
+                            action = ?failure.action,
+                            spec = %failure.spec,
+                            reason = %failure.reason,
+                            "failed to reload global hotkey; other hotkeys remain active"
+                        );
+                    }
+                    tracing::info!(
+                        registered = report.registered_count(),
+                        total = bindings.len(),
+                        "reloaded global hotkeys"
+                    );
+                    report.warning_summary_vi()
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to reload global hotkeys");
+                    Some(format!("Không thể cập nhật phím tắt: {err}"))
+                }
+            }
+        })
+    });
 
     let overlay_configurator: Arc<dyn OverlayWindowConfigurator> =
         Arc::new(NativeOverlayConfigurator::new());
-    let windows = setup_ui_bridge(
+    let windows = setup_ui_bridge_with_hotkey_reloader(
         cmd_tx,
         ui_rx,
         &initial_config,
         &initial_statuses,
         overlay_configurator,
+        Some(hotkey_reloader),
     )?;
 
     if let Some(warning) = hotkey_warning {

@@ -7,6 +7,9 @@
 # Project-local dev tool binaries (re-installable via scripts/install-tools.*)
 /.tools/
 
+# SDD execution scratch workspace
+/.superpowers/
+
 # OS / Editor clutter
 .DS_Store
 Thumbs.db

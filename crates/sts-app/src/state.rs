@@ -11,7 +11,8 @@ use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use sts_core::cache::TranslationCache;
 use sts_core::config::{
-    AppConfig, ConfigLoadOutcome, ConfigStore, SecretSlot, TranslateConfig, VisualSearchConfig,
+    AppConfig, ConfigLoadOutcome, ConfigStore, HotkeyConfig, SecretSlot, TranslateConfig,
+    VisualSearchConfig,
 };
 use sts_core::geometry::{LogicalRect, MonitorGeometry, PhysicalRect, logical_to_physical_crop};
 use sts_core::types::{CaptureFrame, LiveDisplayMode, OcrLanguagePack, OcrLine, OcrModelTier};
@@ -529,6 +530,8 @@ pub enum UiEvent {
     LiveRateLimited { message: String },
     /// Notify UI that the active Live Translate session stopped cleanly.
     LiveSessionStopped,
+    /// Reload OS global shortcuts after hotkey configuration changes.
+    ReloadHotkeys(HotkeyConfig),
     /// Show a non-blocking status toast message.
     ShowToast { message: String },
     /// Terminate the UI event loop.
@@ -718,6 +721,7 @@ impl AppController {
     pub async fn handle_command(&mut self, cmd: AppCommand) -> bool {
         match cmd {
             AppCommand::TriggerSquareToSearch => {
+                tracing::info!("handling TriggerSquareToSearch command");
                 self.active_ask_ai = None;
                 self.abort_in_flight_task().await;
                 self.pending_action = None;
@@ -729,6 +733,13 @@ impl AppController {
 
                 match self.services.capturer.capture_active_monitor() {
                     Ok((monitor, frame)) => {
+                        tracing::info!(
+                            monitor_id = monitor.id,
+                            width = frame.width,
+                            height = frame.height,
+                            scale = frame.scale_factor,
+                            "captured active monitor for Square to Search"
+                        );
                         self.active_capture = Some(ActiveCapture {
                             monitor: monitor.clone(),
                             frame: frame.clone(),
@@ -1142,6 +1153,7 @@ impl AppController {
             }
 
             AppCommand::OpenSettingsTab(tab) => {
+                tracing::info!(tab, "handling OpenSettingsTab command");
                 if let Ok(secrets) = load_provider_secrets(&self.services.secrets).await {
                     self.secrets_snapshot = secrets;
                     self.secrets_loaded = true;
@@ -1167,17 +1179,34 @@ impl AppController {
             AppCommand::SaveSettings(updated) => match self.services.config_store.save(&updated) {
                 Ok(()) => {
                     let translate_changed = self.config.translate != updated.translate;
+                    let hotkeys_changed = self.config.hotkeys != updated.hotkeys;
+                    let device_changed = self.config.ocr.device != updated.ocr.device;
                     self.config = updated.clone();
                     self.active_snip_pack = self.config.ocr.snip_pack;
                     if translate_changed {
                         self.services.translation_cache.lock().await.clear();
                     }
+                    if device_changed {
+                        self.services
+                            .ocr
+                            .reconfigure_device(updated.ocr.device)
+                            .await;
+                    }
                     let fallback_notice = self.reload_providers(true).await;
 
+                    tracing::info!(
+                        device = ?updated.ocr.device,
+                        hotkeys_changed,
+                        device_changed,
+                        "saved settings to config.toml"
+                    );
                     let _ = self.ui_tx.send(UiEvent::SettingsSaved {
-                        config: Box::new(updated),
+                        config: Box::new(updated.clone()),
                         status_text: "Đã lưu cài đặt vào config.toml.".to_owned(),
                     });
+                    if hotkeys_changed {
+                        let _ = self.ui_tx.send(UiEvent::ReloadHotkeys(updated.hotkeys));
+                    }
                     let statuses = self
                         .services
                         .model_store
@@ -1188,6 +1217,7 @@ impl AppController {
                     }
                 }
                 Err(err) => {
+                    tracing::warn!(error = %err, "failed to save settings");
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
                         message: format!("Lỗi lưu cài đặt: {err}"),
                     });
@@ -1430,6 +1460,11 @@ impl AppController {
             }
 
             AppCommand::ToggleLiveTranslate => {
+                tracing::info!(
+                    live_active = self.live_session.is_some(),
+                    selecting_region = self.live_selecting_region,
+                    "handling ToggleLiveTranslate command"
+                );
                 if self.live_session.is_some() {
                     self.stop_live_session();
                 } else if self.live_selecting_region {
@@ -1442,6 +1477,7 @@ impl AppController {
             }
 
             AppCommand::ConfirmLiveRegion(rect) => {
+                tracing::info!(?rect, "handling ConfirmLiveRegion command");
                 self.stop_live_session_silent();
                 self.live_selecting_region = false;
 
@@ -1937,8 +1973,12 @@ impl AppController {
             }
 
             let lines = match ocr_res {
-                Ok(lines) => lines,
+                Ok(lines) => {
+                    tracing::info!(?kind, ?pack, line_count = lines.len(), "snip OCR completed");
+                    lines
+                }
                 Err(err) => {
+                    tracing::warn!(?kind, ?pack, error = %err, "snip OCR failed");
                     let _ = ui_tx.send(UiEvent::ShowCardError {
                         message: err.to_string(),
                     });
