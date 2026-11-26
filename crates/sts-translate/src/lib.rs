@@ -10,6 +10,7 @@ pub mod google_web;
 pub mod ollama;
 pub mod openai;
 pub mod service;
+pub mod vision_ocr;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -31,6 +32,7 @@ pub use google_web::GoogleWebTranslator;
 pub use ollama::OllamaProvider;
 pub use openai::OpenAiCompatProvider;
 pub use service::{CachedFallbackTranslator, CachedTranslator};
+pub use vision_ocr::{VisionOcrBlock, build_vision_ocr_prompt, parse_vision_ocr_response};
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_AI_HTTP_TIMEOUT: Duration = Duration::from_secs(90);
