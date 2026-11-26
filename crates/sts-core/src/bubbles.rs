@@ -367,6 +367,8 @@ fn build_text_block(mut members: Vec<&OcrLine>) -> Option<TextBlock> {
         return None;
     }
 
+    let lines = members.iter().map(|m| m.bbox).collect();
+
     Some(TextBlock {
         bbox: PhysicalRect {
             x: min_x,
@@ -374,6 +376,7 @@ fn build_text_block(mut members: Vec<&OcrLine>) -> Option<TextBlock> {
             width: max_x.saturating_sub(min_x),
             height: max_y.saturating_sub(min_y),
         },
+        lines,
         text,
         is_vertical,
     })
@@ -945,5 +948,28 @@ mod tests {
         // Non-finite font bounds also return a finite positive value.
         let safe_bounds = compute_fitted_font_size(vietnamese, 70.0, 140.0, f32::NAN, -2.0);
         assert!(safe_bounds.is_finite() && safe_bounds >= 1.0);
+    }
+
+    #[test]
+    fn clustered_block_preserves_member_line_bboxes() {
+        let line_top = make_line(50, 40, 80, 20, "First", 0.95, false);
+        let line_bottom = make_line(52, 65, 90, 20, "Second", 0.94, false);
+        let blocks = cluster_ocr_lines(
+            &[line_bottom.clone(), line_top.clone()],
+            ReadingDirection::LeftToRight,
+        );
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, "First Second");
+        assert_eq!(blocks[0].lines, vec![line_top.bbox, line_bottom.bbox]);
+
+        let col_right = make_line(440, 50, 28, 110, "危ない", 0.95, true);
+        let col_left = make_line(405, 55, 28, 120, "逃げろ！", 0.93, true);
+        let v_blocks = cluster_ocr_lines(
+            &[col_left.clone(), col_right.clone()],
+            ReadingDirection::RightToLeft,
+        );
+        assert_eq!(v_blocks.len(), 1);
+        assert_eq!(v_blocks[0].text, "危ない逃げろ！");
+        assert_eq!(v_blocks[0].lines, vec![col_right.bbox, col_left.bbox]);
     }
 }

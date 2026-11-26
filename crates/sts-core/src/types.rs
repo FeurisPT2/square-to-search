@@ -36,6 +36,8 @@ pub struct OcrLine {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextBlock {
     pub bbox: PhysicalRect,
+    #[serde(default)]
+    pub lines: Vec<PhysicalRect>,
     pub text: String,
     pub is_vertical: bool,
 }
@@ -95,6 +97,45 @@ pub enum LiveDisplayMode {
     InPlace,
     /// Render translations in a separate movable floating panel.
     FloatingPanel,
+}
+
+/// Backdrop rendering strategy for Live Translate in-place overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveBackdropMode {
+    /// Erase original text pixels via mask extraction and harmonic inpainting.
+    #[default]
+    Erase,
+    /// Confined frosted blur inside the detected text region.
+    Blur,
+    /// Adaptive solid rounded rectangle backdrop.
+    SolidFill,
+}
+
+/// OCR acquisition strategy for Live Translate sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveOcrMode {
+    /// Local PP-OCRv5 ONNX recognition followed by configured translator.
+    #[default]
+    LocalOcr,
+    /// Single-pass multimodal Vision AI OCR and translation.
+    VisionAi,
+}
+
+/// Visual font style bucket inferred from original comic text typography.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontStyleClass {
+    /// Standard comic dialogue lettering.
+    #[default]
+    ComicDialogue,
+    /// Bold display / manhwa narration / sound effect lettering.
+    BoldDisplay,
+    /// Editorial serif or italic thought narration.
+    SerifNarration,
+    /// Informal handwritten bubble lettering.
+    Handwritten,
 }
 
 /// Comic reading order for bubble sorting.

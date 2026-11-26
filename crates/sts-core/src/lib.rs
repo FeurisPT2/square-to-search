@@ -5,6 +5,7 @@ pub mod bubbles;
 pub mod cache;
 pub mod config;
 pub mod geometry;
+pub mod i18n;
 pub mod live;
 pub mod types;
 
@@ -16,8 +17,9 @@ pub use bubbles::{
 };
 pub use cache::TranslationCache;
 pub use config::{
-    AppConfig, ConfigLoadOutcome, ConfigStore, HotkeyConfig, KEYRING_SERVICE_NAME,
-    LiveTranslateConfig, OcrConfig, SecretSlot, TranslateConfig, VisualSearchConfig,
+    AppConfig, ConfigLoadOutcome, ConfigStore, DEFAULT_MAX_OCR_DIM, HotkeyConfig,
+    KEYRING_SERVICE_NAME, LiveTranslateConfig, MAX_MAX_OCR_DIM, MIN_MAX_OCR_DIM, OcrConfig,
+    SecretSlot, TranslateConfig, VisualSearchConfig, sanitize_max_ocr_dim,
 };
 pub use geometry::{
     LogicalRect, MonitorGeometry, PhysicalRect, logical_to_physical_crop, normalize_drag_rect,
@@ -28,8 +30,9 @@ pub use live::{
     LiveDebounceTracker,
 };
 pub use types::{
-    CaptureFrame, ExecutionDevice, LiveDisplayMode, OcrLanguagePack, OcrLine, OcrModelTier,
-    ReadingDirection, TextBlock, TranslatedBlock, UiLanguage, VisualSearchEngine,
+    CaptureFrame, ExecutionDevice, FontStyleClass, LiveBackdropMode, LiveDisplayMode, LiveOcrMode,
+    OcrLanguagePack, OcrLine, OcrModelTier, ReadingDirection, TextBlock, TranslatedBlock,
+    UiLanguage, VisualSearchEngine,
 };
 
 /// Errors produced by `sts-core` operations.
