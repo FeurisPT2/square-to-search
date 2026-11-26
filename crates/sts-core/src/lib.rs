@@ -9,6 +9,7 @@ pub mod geometry;
 pub mod i18n;
 pub mod live;
 pub mod types;
+pub mod typography;
 
 use std::path::PathBuf;
 
@@ -39,6 +40,7 @@ pub use types::{
     OcrLanguagePack, OcrLine, OcrModelTier, ReadingDirection, TextBlock, TranslatedBlock,
     UiLanguage, VisualSearchEngine,
 };
+pub use typography::{TypographyProfile, analyze_typography, is_all_caps_text};
 
 /// Errors produced by `sts-core` operations.
 #[derive(Debug, thiserror::Error)]
