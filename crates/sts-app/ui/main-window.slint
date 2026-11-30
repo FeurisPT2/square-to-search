@@ -130,77 +130,52 @@ component ModelPackItem inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.space-2;
 
-            VerticalLayout {
-                spacing: 3px;
+            Text {
+                text: root.pack.display-name;
+                color: Theme.text-primary;
+                font-size: Theme.font-sm;
+                font-weight: 600;
+                vertical-alignment: center;
+                wrap: word-wrap;
                 horizontal-stretch: 1;
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-
-                    Text {
-                        text: root.pack.display-name;
-                        color: Theme.text-primary;
-                        font-size: Theme.font-sm;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    Rectangle {
-                        border-radius: Theme.radius-pill;
-                        background: Theme.bg-surface;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        width: size-lbl.preferred-width;
-                        height: size-lbl.preferred-height;
-
-                        size-lbl := HorizontalLayout {
-                            padding-left: 7px;
-                            padding-right: 7px;
-                            padding-top: 1px;
-                            padding-bottom: 1px;
-
-                            Text {
-                                text: root.pack.size-label;
-                                color: Theme.text-secondary;
-                                font-size: Theme.font-xs;
-                                font-weight: 500;
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    text: root.pack.description;
-                    color: Theme.text-muted;
-                    font-size: Theme.font-xs;
-                    wrap: word-wrap;
-                }
             }
 
             // Status pill
-            Rectangle {
-                border-radius: Theme.radius-pill;
-                background: root.pack.installed ? Theme.success-bg : Theme.bg-surface;
-                border-width: 1px;
-                border-color: root.pack.installed ? Theme.success-border : Theme.border;
-                width: st-layout.preferred-width;
-                height: st-layout.preferred-height;
+            VerticalLayout {
+                alignment: start;
 
-                st-layout := HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
+                Rectangle {
+                    border-radius: Theme.radius-pill;
+                    background: root.pack.installed ? Theme.success-bg : Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: root.pack.installed ? Theme.success-border : Theme.border;
+                    width: min(195px, st-layout.preferred-width);
+                    height: st-layout.preferred-height;
 
-                    Text {
-                        text: root.pack.status-text;
-                        color: root.pack.installed ? Theme.success-text : Theme.text-muted;
-                        font-size: Theme.font-xs;
-                        font-weight: 600;
+                    st-layout := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+
+                        Text {
+                            text: root.pack.status-text;
+                            color: root.pack.installed ? Theme.success-text : Theme.text-muted;
+                            font-size: Theme.font-xs;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
                     }
                 }
             }
+        }
+
+        Text {
+            text: root.pack.description;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
         }
 
         if root.pack.downloading : HorizontalLayout {
@@ -236,7 +211,37 @@ component ModelPackItem inherits Rectangle {
 
         HorizontalLayout {
             spacing: Theme.space-2;
-            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    border-radius: Theme.radius-pill;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    width: size-lbl.preferred-width;
+                    height: size-lbl.preferred-height;
+
+                    size-lbl := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+
+                        Text {
+                            text: root.pack.size-label;
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            font-weight: 500;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
 
             Button {
                 text: AppState.is-english ? "Import offline..." : "Nhập offline...";
@@ -1077,12 +1082,13 @@ export component MainWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 190px;
+                                        width: 172px;
                                         wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
+                                        horizontal-stretch: 1;
 
                                         SpinBox {
                                             minimum: 100;
@@ -1096,6 +1102,8 @@ export component MainWindow inherits Window {
                                             color: Theme.text-muted;
                                             font-size: Theme.font-xs;
                                             vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
@@ -1106,7 +1114,7 @@ export component MainWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 190px;
+                                        width: 172px;
                                         wrap: word-wrap;
                                     }
 
@@ -1142,7 +1150,7 @@ export component MainWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 190px;
+                                        width: 172px;
                                         wrap: word-wrap;
                                     }
 
@@ -1187,7 +1195,7 @@ export component MainWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 190px;
+                                        width: 172px;
                                         wrap: word-wrap;
                                     }
 
@@ -1204,7 +1212,7 @@ export component MainWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 190px;
+                                        width: 172px;
                                         wrap: word-wrap;
                                     }
 
@@ -1231,7 +1239,7 @@ export component MainWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 190px;
+                                        width: 172px;
                                         wrap: word-wrap;
                                     }
 
@@ -1252,12 +1260,13 @@ export component MainWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 190px;
+                                        width: 172px;
                                         wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
+                                        horizontal-stretch: 1;
 
                                         SpinBox {
                                             minimum: 1;
@@ -1270,6 +1279,8 @@ export component MainWindow inherits Window {
                                             color: Theme.text-muted;
                                             font-size: Theme.font-xs;
                                             vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }

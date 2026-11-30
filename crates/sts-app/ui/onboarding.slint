@@ -712,7 +712,11 @@ export component OnboardingView inherits Rectangle {
                                             Text {
                                                 text: AppState.starter-error-text != ""
                                                     ? AppState.starter-error-text
-                                                    : AppState.starter-status-text;
+                                                    : (AppState.starter-downloading || AppState.starter-download-progress > 0.0)
+                                                    ? AppState.starter-status-text
+                                                    : (AppState.is-english
+                                                        ? "Ready to download PP-OCRv5 mobile (CJK + EN) (~25 MB) with SHA-256 verification."
+                                                        : "Sẵn sàng tải gói PP-OCRv5 mobile (CJK + EN) (~25 MB) có kiểm tra SHA-256.");
                                                 color: AppState.starter-error-text != "" ? Theme.danger : Theme.text-secondary;
                                                 font-size: Theme.font-xs;
                                                 wrap: word-wrap;
@@ -820,7 +824,7 @@ export component OnboardingView inherits Rectangle {
 
                                                 Text {
                                                     text: AppState.has-gemini-key
-                                                        ? (AppState.is-english ? "Keyring ✓" : "Keyring ✓")
+                                                        ? "Keyring ✓"
                                                         : (AppState.is-english ? "Not saved" : "Chưa lưu");
                                                     color: AppState.has-gemini-key ? Theme.success-text : Theme.text-muted;
                                                     font-size: Theme.font-xs;

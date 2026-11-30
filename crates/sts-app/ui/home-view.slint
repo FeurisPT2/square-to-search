@@ -196,7 +196,7 @@ export component HomeView inherits VerticalLayout {
                         }
 
                         Rectangle {
-                            width: hk1-badge.preferred-width;
+                            width: min(116px, hk1-badge.preferred-width);
                             height: 20px;
                             border-radius: Theme.radius-sm;
                             background: Theme.bg-surface-subtle;
@@ -214,6 +214,8 @@ export component HomeView inherits VerticalLayout {
                                     font-size: 0.68rem;
                                     font-weight: 600;
                                     vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
@@ -303,7 +305,7 @@ export component HomeView inherits VerticalLayout {
                         }
 
                         Rectangle {
-                            width: hk2-badge.preferred-width;
+                            width: min(116px, hk2-badge.preferred-width);
                             height: 20px;
                             border-radius: Theme.radius-sm;
                             background: Theme.bg-surface-subtle;
@@ -321,6 +323,8 @@ export component HomeView inherits VerticalLayout {
                                     font-size: 0.68rem;
                                     font-weight: 600;
                                     vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
@@ -391,7 +395,10 @@ export component HomeView inherits VerticalLayout {
             ReadinessItem {
                 title: "OCR";
                 value: AppState.ocr-readiness-summary;
-                healthy: AppState.model-packs.length > 0 && AppState.model-packs[0].installed;
+                healthy: AppState.live-ocr-mode-index == 1
+                    || (AppState.model-packs.length > 0 && AppState.model-packs[0].installed)
+                    || (AppState.model-packs.length > 1 && AppState.model-packs[1].installed)
+                    || (AppState.model-packs.length > 2 && AppState.model-packs[2].installed);
                 clicked => { AppActions.open-settings-tab(3); }
             }
 
