@@ -121,7 +121,7 @@ component DialogueCard inherits Rectangle {
 }
 
 export component LivePanelWindow inherits Window {
-    title: "Square to Search — Live Translate";
+    title: AppState.is-english ? "Square to Search — Live Translate" : "Square to Search — Dịch trực tiếp";
     always-on-top: true;
     background: Theme.bg-window.with-alpha(AppState.live-overlay-opacity-pct.clamp(82, 100) / 100.0);
     preferred-width: 360px;
@@ -191,9 +191,11 @@ export component LivePanelWindow inherits Window {
                             }
 
                             Text {
-                                text: AppState.live-paused ? "Tạm dừng"
-                                    : AppState.live-active ? "Live"
-                                    : "Chờ";
+                                text: AppState.live-paused
+                                    ? (AppState.is-english ? "Paused" : "Tạm dừng")
+                                    : AppState.live-active
+                                    ? "Live"
+                                    : (AppState.is-english ? "Idle" : "Chờ");
                                 color: AppState.live-paused ? Theme.warn-text
                                     : AppState.live-active ? Theme.success-text
                                     : Theme.text-muted;
@@ -211,7 +213,9 @@ export component LivePanelWindow inherits Window {
                     alignment: space-between;
 
                     Text {
-                        text: AppState.live-status-text != "" ? AppState.live-status-text : "Đang theo dõi vùng đọc";
+                        text: AppState.live-status-text != ""
+                            ? AppState.live-status-text
+                            : (AppState.is-english ? "Watching reading region" : "Đang theo dõi vùng đọc");
                         color: Theme.text-muted;
                         font-size: Theme.font-xs;
                         vertical-alignment: center;
@@ -224,7 +228,7 @@ export component LivePanelWindow inherits Window {
                         alignment: end;
 
                         Text {
-                            text: "Hiện chữ gốc";
+                            text: AppState.is-english ? "Show original" : "Hiện chữ gốc";
                             color: Theme.text-secondary;
                             font-size: Theme.font-xs;
                             font-weight: 500;
@@ -267,8 +271,8 @@ export component LivePanelWindow inherits Window {
 
                     Text {
                         text: AppState.live-rate-limited
-                            ? "Bộ dịch miễn phí đang bị giới hạn tốc độ"
-                            : "Không thể cập nhật bản dịch";
+                            ? (AppState.is-english ? "Free translator is rate-limited" : "Bộ dịch miễn phí đang bị giới hạn tốc độ")
+                            : (AppState.is-english ? "Could not update translation" : "Không thể cập nhật bản dịch");
                         color: AppState.live-rate-limited ? Theme.warn-text : Theme.danger-text;
                         font-size: Theme.font-xs;
                         font-weight: 700;
@@ -278,7 +282,9 @@ export component LivePanelWindow inherits Window {
                     Text {
                         text: AppState.live-error-text != ""
                             ? AppState.live-error-text
-                            : "Endpoint dịch web công khai tạm thời giới hạn (429). Chờ giây lát hoặc chuyển sang BYOK / Ollama cục bộ.";
+                            : (AppState.is-english
+                                ? "Public web translation endpoint is temporarily rate-limited (429). Wait a moment or switch to BYOK / local Ollama."
+                                : "Endpoint dịch web công khai tạm thời giới hạn (429). Chờ giây lát hoặc chuyển sang BYOK / Ollama cục bộ.");
                         color: AppState.live-rate-limited ? Theme.warn-text : Theme.danger-text;
                         font-size: Theme.font-xs;
                         wrap: word-wrap;
@@ -288,9 +294,9 @@ export component LivePanelWindow inherits Window {
                         alignment: end;
 
                         PanelActionButton {
-                            label: "Mở Settings → Dịch & AI";
+                            label: AppState.is-english ? "Open Settings → Translate & AI" : "Mở Settings → Dịch & AI";
                             accent: true;
-                            clicked => { AppActions.open-settings-tab(3); }
+                            clicked => { AppActions.open-settings-tab(4); }
                         }
                     }
                 }
@@ -334,7 +340,7 @@ export component LivePanelWindow inherits Window {
                     border-color: Theme.accent-border;
 
                     Text {
-                        text: "Vi";
+                        text: AppState.is-english ? "En" : "Vi";
                         color: Theme.accent-text;
                         font-size: Theme.font-subtitle;
                         font-weight: 700;
@@ -346,8 +352,8 @@ export component LivePanelWindow inherits Window {
 
             Text {
                 text: AppState.live-paused
-                    ? "Live Translate đang tạm dừng"
-                    : "Chưa có bóng thoại nào trên trang";
+                    ? (AppState.is-english ? "Live Translate is paused" : "Live Translate đang tạm dừng")
+                    : (AppState.is-english ? "No speech bubbles on this page yet" : "Chưa có bóng thoại nào trên trang");
                 color: Theme.text-primary;
                 font-size: Theme.font-body;
                 font-weight: 600;
@@ -357,8 +363,12 @@ export component LivePanelWindow inherits Window {
 
             Text {
                 text: AppState.live-paused
-                    ? "Nhấn Tiếp tục trên thanh điều khiển để tiếp tục nhận diện và dịch tự động."
-                    : "Lật hoặc cuộn sang trang truyện có chữ rồi dừng tay giây lát — các câu thoại đã dịch sẽ hiện theo đúng thứ tự đọc.";
+                    ? (AppState.is-english
+                        ? "Click Resume on the control bar to continue OCR and automatic translation."
+                        : "Nhấn Tiếp tục trên thanh điều khiển để tiếp tục nhận diện và dịch tự động.")
+                    : (AppState.is-english
+                        ? "Flip or scroll to a page with text and pause briefly — translated lines will appear in reading order."
+                        : "Lật hoặc cuộn sang trang truyện có chữ rồi dừng tay giây lát — các câu thoại đã dịch sẽ hiện theo đúng thứ tự đọc.");
                 color: Theme.text-muted;
                 font-size: Theme.font-xs;
                 horizontal-alignment: center;
@@ -386,7 +396,9 @@ export component LivePanelWindow inherits Window {
                 alignment: center;
 
                 Text {
-                    text: "\{AppState.hotkey-toggle-visibility} ẩn/hiện · \{AppState.hotkey-toggle-live} dừng Live";
+                    text: AppState.is-english
+                        ? "\{AppState.hotkey-toggle-visibility} show/hide · \{AppState.hotkey-toggle-live} stop Live"
+                        : "\{AppState.hotkey-toggle-visibility} ẩn/hiện · \{AppState.hotkey-toggle-live} dừng Live";
                     color: Theme.text-muted;
                     font-size: Theme.font-xs;
                     overflow: elide;

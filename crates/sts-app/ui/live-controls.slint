@@ -24,8 +24,8 @@ component LivePillButton inherits Rectangle {
     animate border-color { duration: 150ms; }
 
     btn-layout := HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 8px;
+        padding-right: 8px;
         alignment: center;
 
         Text {
@@ -51,14 +51,17 @@ component LivePillButton inherits Rectangle {
 }
 
 export component LiveControlsWindow inherits Window {
-    title: "Square to Search — Điều khiển Live";
+    title: AppState.is-english ? "Square to Search — Live Controls" : "Square to Search — Điều khiển Live";
     no-frame: true;
     background: #00000000;
     always-on-top: true;
-    preferred-width: 500px;
+    preferred-width: 580px;
     preferred-height: root.show-status ? 86px : 56px;
 
     private property <bool> is-inplace: AppState.live-display-mode == "in-place";
+    private property <string> backdrop-mode-id: AppState.live-backdrop-mode-id != ""
+        ? AppState.live-backdrop-mode-id
+        : (AppState.live-backdrop-mode-index == 1 ? "blur" : AppState.live-backdrop-mode-index == 2 ? "solid-fill" : "erase");
     private property <bool> has-error: AppState.live-rate-limited || AppState.live-error-text != "";
     private property <string> status-banner-text: AppState.live-error-text != ""
         ? AppState.live-error-text
@@ -91,11 +94,11 @@ export component LiveControlsWindow inherits Window {
                 drop-shadow-color: #00000070;
 
                 pill-layout := HorizontalLayout {
-                    padding-left: 12px;
+                    padding-left: 10px;
                     padding-right: 6px;
                     padding-top: 5px;
                     padding-bottom: 5px;
-                    spacing: 5px;
+                    spacing: 4px;
                     alignment: center;
 
                     // Live / Paused status indicator dot
@@ -115,30 +118,54 @@ export component LiveControlsWindow inherits Window {
 
                     // 1. Pause / Resume
                     LivePillButton {
-                        label: AppState.live-paused ? "Tiếp tục" : "Tạm dừng";
+                        label: AppState.live-paused
+                            ? (AppState.is-english ? "Resume" : "Tiếp tục")
+                            : (AppState.is-english ? "Pause" : "Tạm dừng");
                         active: AppState.live-paused;
                         clicked => { AppActions.live-toggle-pause(); }
                     }
 
                     // 2. Hide / Show overlay
                     LivePillButton {
-                        label: AppState.live-overlay-visible ? "Ẩn" : "Hiện";
+                        label: AppState.live-overlay-visible
+                            ? (AppState.is-english ? "Hide" : "Ẩn")
+                            : (AppState.is-english ? "Show" : "Hiện");
                         active: !AppState.live-overlay-visible;
                         clicked => { AppActions.live-toggle-visibility(); }
                     }
 
                     // 3. Switch display mode (In-place <-> Floating Panel); disabled when !live-can-inplace
                     LivePillButton {
-                        label: !AppState.live-can-inplace ? "Phủ đè ⊘"
-                            : root.is-inplace ? "Bảng nổi"
-                            : "Phủ đè";
+                        label: !AppState.live-can-inplace
+                            ? (AppState.is-english ? "In-place ⊘" : "Phủ đè ⊘")
+                            : root.is-inplace
+                            ? (AppState.is-english ? "Panel" : "Bảng nổi")
+                            : (AppState.is-english ? "In-place" : "Phủ đè");
                         enabled: AppState.live-can-inplace;
                         clicked => { AppActions.live-switch-display-mode(); }
                     }
 
-                    // 4. Reselect target region
+                    // 4. Cycle backdrop mode (Erase / Blur / Solid)
                     LivePillButton {
-                        label: "Chọn lại vùng";
+                        label: root.backdrop-mode-id == "blur"
+                            ? (AppState.is-english ? "Blur" : "Làm mờ")
+                            : root.backdrop-mode-id == "solid-fill"
+                            ? (AppState.is-english ? "Solid" : "Phẳng")
+                            : (AppState.is-english ? "Erase" : "Tẩy chữ");
+                        active: root.backdrop-mode-id != "solid-fill";
+                        clicked => { AppActions.live-cycle-backdrop(); }
+                    }
+
+                    // 5. Toggle Auto Match Font
+                    LivePillButton {
+                        label: "Font";
+                        active: AppState.live-auto-match-font;
+                        clicked => { AppActions.live-toggle-auto-font(); }
+                    }
+
+                    // 6. Reselect target region
+                    LivePillButton {
+                        label: AppState.is-english ? "Reselect" : "Chọn lại vùng";
                         clicked => { AppActions.live-reselect-region(); }
                     }
 
@@ -155,9 +182,9 @@ export component LiveControlsWindow inherits Window {
                         }
                     }
 
-                    // 5. Stop Live Translate (danger accent)
+                    // 7. Stop Live Translate (danger accent)
                     LivePillButton {
-                        label: "Dừng";
+                        label: AppState.is-english ? "Stop" : "Dừng";
                         danger: true;
                         clicked => { AppActions.live-stop(); }
                     }

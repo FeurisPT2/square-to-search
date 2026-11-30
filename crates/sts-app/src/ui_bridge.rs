@@ -109,6 +109,7 @@ pub fn live_blocks_to_rows(blocks: &[LiveRenderedBlock]) -> Vec<LiveTranslatedBl
             bg_color: rgba_to_slint_color(block.bg_rgba),
             text_color: rgba_to_slint_color(block.text_rgba),
             font_size: block.font_size,
+            ..Default::default()
         })
         .collect()
 }
