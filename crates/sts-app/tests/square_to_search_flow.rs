@@ -444,6 +444,7 @@ impl TestHarness {
             secrets: Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>,
             translation_cache: Arc::new(AsyncMutex::new(TranslationCache::new(64))),
             provider_builder: Arc::new(DefaultProviderBuilder),
+            autostart_syncer: None,
         }
     }
 }
@@ -675,11 +676,11 @@ async fn snip_ask_ai_without_configured_provider_offers_settings_shortcut_and_sa
     let ask_event = recv_event(&mut ui_rx).await?;
     assert_eq!(ask_event, UiEvent::ShowAskAiUnconfigured);
 
-    cmd_tx.send(AppCommand::OpenSettingsTab(3))?;
+    cmd_tx.send(AppCommand::OpenSettingsTab(4))?;
     let show_settings = recv_event(&mut ui_rx).await?;
     assert!(matches!(
         show_settings,
-        UiEvent::ShowSettings { tab: 3, .. }
+        UiEvent::ShowSettings { tab: 4, .. }
     ));
 
     let mut updated_cfg = AppConfig {

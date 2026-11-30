@@ -926,20 +926,6 @@ fn encode_vision_png(frame: &CaptureFrame, max_dim: u32) -> Result<Vec<u8>, Stri
     encode_frame_as_png(&scaled)
 }
 
-/// Spawns the asynchronous continuous Live Translate loop on the current Tokio runtime without
-/// a multimodal Vision AI provider (`LiveOcrMode::VisionAi` will gracefully fall back to local OCR).
-#[must_use]
-pub fn spawn_live_session(
-    target: LiveTarget,
-    config: LiveLoopConfig,
-    capturer: Arc<dyn ScreenCapturer>,
-    ocr: Arc<dyn OcrEngine>,
-    translator: Arc<dyn Translator>,
-    ui_tx: UnboundedSender<UiEvent>,
-) -> LiveSessionHandle {
-    spawn_live_session_with_vision(target, config, capturer, ocr, translator, None, ui_tx)
-}
-
 /// Spawns the asynchronous continuous Live Translate loop on the current Tokio runtime with
 /// optional multimodal [`VisionAiProvider`] support for single-pass [`LiveOcrMode::VisionAi`].
 ///
@@ -949,7 +935,7 @@ pub fn spawn_live_session(
 /// [`AtomicU64`] generation guard and abort any stale in-flight OCR/translation task so older pages
 /// can never overwrite newer pages.
 #[must_use]
-pub fn spawn_live_session_with_vision(
+pub fn spawn_live_session(
     target: LiveTarget,
     mut config: LiveLoopConfig,
     capturer: Arc<dyn ScreenCapturer>,
@@ -1821,7 +1807,7 @@ mod tests {
         let mut cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
         cfg.sample_interval = Duration::ZERO; // Must safely clamp to MIN_SAMPLE_INTERVAL
 
-        let mut handle = spawn_live_session_with_vision(
+        let mut handle = spawn_live_session(
             test_target(monitor, 64, 64),
             cfg,
             capturer,
@@ -1876,7 +1862,7 @@ mod tests {
         cfg.sample_interval = Duration::from_millis(50);
         cfg.debounce = Duration::from_millis(100);
 
-        let mut handle = spawn_live_session_with_vision(
+        let mut handle = spawn_live_session(
             test_target(monitor, 200, 200),
             cfg,
             Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
@@ -1958,7 +1944,7 @@ mod tests {
         cfg.sample_interval = Duration::from_millis(50);
         cfg.debounce = Duration::from_millis(100);
 
-        let mut handle = spawn_live_session_with_vision(
+        let mut handle = spawn_live_session(
             test_target(monitor, 800, 600),
             cfg,
             capturer,
@@ -2041,7 +2027,7 @@ mod tests {
         cfg.sample_interval = Duration::from_millis(50);
         cfg.debounce = Duration::from_millis(100);
 
-        let mut handle = spawn_live_session_with_vision(
+        let mut handle = spawn_live_session(
             test_target(monitor.clone(), 160, 120),
             cfg,
             capturer,
@@ -2107,7 +2093,7 @@ mod tests {
         cfg_b.sample_interval = Duration::from_millis(50);
         cfg_b.debounce = Duration::from_millis(100);
 
-        let mut handle_b = spawn_live_session_with_vision(
+        let mut handle_b = spawn_live_session(
             test_target(monitor, 160, 120),
             cfg_b,
             capturer_b,
@@ -2166,7 +2152,7 @@ mod tests {
         cfg.sample_interval = Duration::from_millis(50);
         cfg.debounce = Duration::from_millis(100);
 
-        let mut handle = spawn_live_session_with_vision(
+        let mut handle = spawn_live_session(
             test_target(monitor, 160, 120),
             cfg,
             capturer,
@@ -2311,7 +2297,7 @@ mod tests {
         cfg.sample_interval = Duration::from_millis(50);
         cfg.debounce = Duration::from_millis(100);
 
-        let mut handle = spawn_live_session_with_vision(
+        let mut handle = spawn_live_session(
             test_target(monitor, 160, 120),
             cfg,
             Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,

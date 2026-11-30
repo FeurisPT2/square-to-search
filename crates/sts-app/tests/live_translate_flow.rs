@@ -528,6 +528,7 @@ impl LiveHarness {
             secrets: Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>,
             translation_cache: Arc::new(AsyncMutex::new(TranslationCache::new(64))),
             provider_builder: Arc::new(DefaultProviderBuilder),
+            autostart_syncer: None,
         }
     }
 }

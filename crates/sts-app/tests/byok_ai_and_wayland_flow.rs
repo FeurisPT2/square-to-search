@@ -276,6 +276,7 @@ impl M3TestHarness {
             secrets: Arc::clone(&self.secrets) as Arc<dyn SecretStore>,
             translation_cache: Arc::clone(&self.translation_cache),
             provider_builder: Arc::new(DefaultProviderBuilder),
+            autostart_syncer: None,
         }
     }
 }
@@ -689,12 +690,12 @@ async fn saving_api_keys_stores_only_in_secret_store_never_in_config_toml() -> T
     cmd_tx.send(AppCommand::SaveSettings(cfg))?;
     let _ = recv_until(&mut ui_rx, |ev| matches!(ev, UiEvent::ModelPacksUpdated(_))).await?;
 
-    cmd_tx.send(AppCommand::OpenSettingsTab(3))?;
+    cmd_tx.send(AppCommand::OpenSettingsTab(4))?;
     let show_settings = recv_event(&mut ui_rx).await?;
     assert!(matches!(
         show_settings,
         UiEvent::ShowSettings {
-            tab: 3,
+            tab: 4,
             has_gemini_key: true,
             has_openai_key: true,
             has_deepl_key: true,

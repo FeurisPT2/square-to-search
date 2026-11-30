@@ -282,13 +282,6 @@ impl HotkeyRegistrationReport {
             i18n::hotkey_warning_suffix(lang),
         ))
     }
-
-    /// Formats a Vietnamese warning message listing conflicted shortcuts, or `None` when all
-    /// bindings succeeded.
-    #[must_use]
-    pub fn warning_summary_vi(&self) -> Option<String> {
-        self.warning_summary(UiLanguage::Vietnamese)
-    }
 }
 
 pub(crate) fn register_bindings_independently<F>(
@@ -688,7 +681,7 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert_eq!(report.failed[0].action, HotkeyAction::SquareToSearch);
         assert_eq!(report.failed[0].spec, "Ctrl+Shift+S");
-        let warning = match report.warning_summary_vi() {
+        let warning = match report.warning_summary(UiLanguage::Vietnamese) {
             Some(msg) => msg,
             None => {
                 return Err(PlatformError::HotkeyFailed(String::from(
@@ -739,7 +732,7 @@ mod tests {
         assert_eq!(report.registered_count(), 3);
         assert!(report.is_complete());
         assert!(report.failed.is_empty());
-        assert_eq!(report.warning_summary_vi(), None);
+        assert_eq!(report.warning_summary(UiLanguage::Vietnamese), None);
         assert_eq!(
             report.warning_summary(sts_core::types::UiLanguage::English),
             None
@@ -782,7 +775,6 @@ mod tests {
             }
         };
 
-        assert_eq!(report.warning_summary_vi().as_deref(), Some(vi.as_str()));
         assert!(vi.contains("Ctrl+Shift+H"));
         assert!(vi.contains("Ẩn/hiện Live Overlay"));
         assert!(vi.contains("Settings → Chung"));

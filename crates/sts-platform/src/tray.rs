@@ -173,26 +173,12 @@ pub struct TrayService {
 }
 
 impl TrayService {
-    /// Creates the system tray icon with Vietnamese menu labels and forwards menu & click events
-    /// to `tx`.
-    pub fn new(tx: UnboundedSender<TrayCommand>) -> Result<Self, PlatformError> {
-        Self::new_with_language(tx, UiLanguage::Vietnamese)
-    }
-
     /// Creates the system tray icon localized for `lang`.
     pub fn new_with_language(
         tx: UnboundedSender<TrayCommand>,
         lang: UiLanguage,
     ) -> Result<Self, PlatformError> {
         Self::with_tooltip_and_language(tx, i18n::tray_tooltip(lang), lang)
-    }
-
-    /// Creates the system tray icon with a custom tooltip string and default Vietnamese labels.
-    pub fn with_tooltip(
-        tx: UnboundedSender<TrayCommand>,
-        tooltip: &str,
-    ) -> Result<Self, PlatformError> {
-        Self::with_tooltip_and_language(tx, tooltip, UiLanguage::Vietnamese)
     }
 
     /// Creates the system tray icon with a custom tooltip string and localized menu labels.
