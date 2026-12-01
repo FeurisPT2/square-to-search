@@ -117,6 +117,27 @@ if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
     }
 }
 
+# Validate target install directory BEFORE terminating the app or mutating registry/shortcuts.
+if (-not [string]::IsNullOrWhiteSpace($resolvedInstallDir)) {
+    $protectedPaths = New-Object 'System.Collections.Generic.List[string]'
+    $driveRoot = [System.IO.Path]::GetPathRoot($resolvedInstallDir)
+    if (-not [string]::IsNullOrWhiteSpace($driveRoot)) {
+        $protectedPaths.Add((Normalize-FullPath -Path $driveRoot))
+        $protectedPaths.Add(($driveRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)))
+    }
+    foreach ($envName in @("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)")) {
+        $candidate = [Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($candidate)) {
+            $protectedPaths.Add((Normalize-FullPath -Path $candidate))
+        }
+    }
+    foreach ($protected in $protectedPaths) {
+        if (-not [string]::IsNullOrWhiteSpace($protected) -and ($resolvedInstallDir -ieq $protected)) {
+            throw "Refusing to recursively delete protected system/user directory: '$resolvedInstallDir'."
+        }
+    }
+}
+
 Stop-RunningApp
 
 # Remove autostart registry value if present.
@@ -158,24 +179,6 @@ if (-not [string]::IsNullOrWhiteSpace($desktopDir)) {
 
 # Remove installed application directory cleanly.
 if (-not [string]::IsNullOrWhiteSpace($resolvedInstallDir) -and (Test-Path -LiteralPath $resolvedInstallDir)) {
-    $protectedPaths = New-Object 'System.Collections.Generic.List[string]'
-    $driveRoot = [System.IO.Path]::GetPathRoot($resolvedInstallDir)
-    if (-not [string]::IsNullOrWhiteSpace($driveRoot)) {
-        $protectedPaths.Add((Normalize-FullPath -Path $driveRoot))
-        $protectedPaths.Add(($driveRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)))
-    }
-    foreach ($envName in @("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)")) {
-        $candidate = [Environment]::GetEnvironmentVariable($envName)
-        if (-not [string]::IsNullOrWhiteSpace($candidate)) {
-            $protectedPaths.Add((Normalize-FullPath -Path $candidate))
-        }
-    }
-    foreach ($protected in $protectedPaths) {
-        if (-not [string]::IsNullOrWhiteSpace($protected) -and ($resolvedInstallDir -ieq $protected)) {
-            throw "Refusing to recursively delete protected system/user directory: '$resolvedInstallDir'."
-        }
-    }
-
     $fallbackLocation = if (-not [string]::IsNullOrWhiteSpace($env:TEMP) -and (Test-Path -LiteralPath $env:TEMP) -and (-not (Test-IsSameOrSubPath -CandidatePath $env:TEMP -BaseDir $resolvedInstallDir))) {
         Normalize-FullPath -Path $env:TEMP
     } else {
@@ -187,11 +190,15 @@ if (-not [string]::IsNullOrWhiteSpace($resolvedInstallDir) -and (Test-Path -Lite
         }
     }
 
-    $psCwd = (Get-Location).Path
+    $currentLocation = Get-Location
+    $isFileSystemLocation = $currentLocation.Provider.Name -eq 'FileSystem'
+    $psCwd = if ($isFileSystemLocation) { $currentLocation.Path } else { $null }
     $win32Cwd = [System.Environment]::CurrentDirectory
-    if ((Test-IsSameOrSubPath -CandidatePath $psCwd -BaseDir $resolvedInstallDir) -or
-        (Test-IsSameOrSubPath -CandidatePath $win32Cwd -BaseDir $resolvedInstallDir)) {
-        Set-Location -LiteralPath $fallbackLocation
+    if ((-not [string]::IsNullOrWhiteSpace($psCwd) -and (Test-IsSameOrSubPath -CandidatePath $psCwd -BaseDir $resolvedInstallDir)) -or
+        (-not [string]::IsNullOrWhiteSpace($win32Cwd) -and (Test-IsSameOrSubPath -CandidatePath $win32Cwd -BaseDir $resolvedInstallDir))) {
+        if ($isFileSystemLocation) {
+            Set-Location -LiteralPath $fallbackLocation
+        }
         [System.Environment]::CurrentDirectory = $fallbackLocation
     }
 

@@ -222,14 +222,18 @@ export component SnipOverlayWindow inherits Window {
                     alignment: start;
 
                     Text {
-                        text: "Square to Search — Freeze-Frame Preview";
+                        text: AppState.is-english
+                            ? "Square to Search — Freeze-Frame Preview"
+                            : "Square to Search — Xem trước khung đóng băng";
                         color: #0f172a;
                         font-size: 16px;
                         font-weight: 700;
                     }
 
                     Text {
-                        text: "Drag any square on your screen to search visually, copy text, or translate instantly.";
+                        text: AppState.is-english
+                            ? "Drag any square on your screen to search visually, copy text, or translate instantly."
+                            : "Kéo một khung vuông bất kỳ trên màn hình để tìm ảnh, sao chép chữ hoặc dịch ngay lập tức.";
                         color: #334155;
                         font-size: 13.5px;
                         wrap: word-wrap;

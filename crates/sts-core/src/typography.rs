@@ -757,7 +757,7 @@ fn wcag_contrast_ratio(a: [u8; 4], b: [u8; 4]) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-fn wcag_contrasting_text_color(bg_rgba: [u8; 4]) -> [u8; 4] {
+pub(crate) fn wcag_contrasting_text_color(bg_rgba: [u8; 4]) -> [u8; 4] {
     let dark_contrast = wcag_contrast_ratio(DARK_TEXT_RGBA, bg_rgba);
     let light_contrast = wcag_contrast_ratio(LIGHT_TEXT_RGBA, bg_rgba);
     if dark_contrast >= light_contrast {

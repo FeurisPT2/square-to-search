@@ -10,12 +10,6 @@ use crate::types::{CaptureFrame, OcrLine, ReadingDirection, TextBlock};
 /// Fallback solid white backdrop when a frame or bounding box is invalid.
 const FALLBACK_BG_RGBA: [u8; 4] = [255, 255, 255, 255];
 
-/// High-contrast dark ink text color (`#111827`) used on light speech bubbles.
-const DARK_TEXT_RGBA: [u8; 4] = [17, 24, 39, 255];
-
-/// High-contrast light text color (`#F8FAFC`) used on dark speech bubbles.
-const LIGHT_TEXT_RGBA: [u8; 4] = [248, 250, 252, 255];
-
 /// Geometric and confidence thresholds controlling [`cluster_ocr_lines_with_config`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClusterConfig {
@@ -192,17 +186,10 @@ pub fn sample_bubble_background(frame: &CaptureFrame, bbox: PhysicalRect) -> [u8
 }
 
 /// Selects high-contrast dark (`[17, 24, 39, 255]`) or light (`[248, 250, 252, 255]`) RGBA text
-/// color against `bg_rgba` using relative luminance (`L = 0.2126*R + 0.7152*G + 0.0722*B`).
+/// color against `bg_rgba` using WCAG 2.1 gamma-expanded relative luminance.
 #[must_use]
 pub fn contrasting_text_color(bg_rgba: [u8; 4]) -> [u8; 4] {
-    let luminance = 0.2126 * f32::from(bg_rgba[0])
-        + 0.7152 * f32::from(bg_rgba[1])
-        + 0.0722 * f32::from(bg_rgba[2]);
-    if luminance >= 140.0 {
-        DARK_TEXT_RGBA
-    } else {
-        LIGHT_TEXT_RGBA
-    }
+    crate::typography::wcag_contrasting_text_color(bg_rgba)
 }
 
 /// Computes the largest font size in `min_font_px..=base_font_px` estimated to fit wrapped `text`
@@ -971,5 +958,17 @@ mod tests {
         assert_eq!(v_blocks.len(), 1);
         assert_eq!(v_blocks[0].text, "危ない逃げろ！");
         assert_eq!(v_blocks[0].lines, vec![col_right.bbox, col_left.bbox]);
+    }
+
+    #[test]
+    fn contrasting_text_color_matches_wcag_gamma_luminance_on_saturated_and_mid_gray() {
+        // Saturated bright green: linear byte formula scored 139.5 (<140 -> white),
+        // whereas WCAG gamma-expanded relative luminance picks high-contrast dark ink.
+        assert_eq!(contrasting_text_color([0, 195, 0, 255]), [17, 24, 39, 255]);
+        // Neutral mid-gray [128, 128, 128] also has higher WCAG contrast with dark ink (~4.54 vs ~3.79).
+        assert_eq!(
+            contrasting_text_color([128, 128, 128, 255]),
+            [17, 24, 39, 255]
+        );
     }
 }

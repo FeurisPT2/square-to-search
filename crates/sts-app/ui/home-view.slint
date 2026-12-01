@@ -172,7 +172,7 @@ export component HomeView inherits VerticalLayout {
                         spacing: Theme.space-2;
                         alignment: space-between;
 
-                        Rectangle {
+                        snip-badge-rect := Rectangle {
                             width: snip-badge.preferred-width;
                             height: 20px;
                             border-radius: Theme.radius-pill;
@@ -196,7 +196,7 @@ export component HomeView inherits VerticalLayout {
                         }
 
                         Rectangle {
-                            width: min(116px, hk1-badge.preferred-width);
+                            width: min(116px, min(hk1-badge.preferred-width, max(40px, parent.width - snip-badge-rect.width - Theme.space-2)));
                             height: 20px;
                             border-radius: Theme.radius-sm;
                             background: Theme.bg-surface-subtle;
@@ -265,7 +265,7 @@ export component HomeView inherits VerticalLayout {
                         spacing: Theme.space-2;
                         alignment: space-between;
 
-                        Rectangle {
+                        live-badge-rect := Rectangle {
                             width: live-badge.preferred-width;
                             height: 20px;
                             border-radius: Theme.radius-pill;
@@ -305,7 +305,7 @@ export component HomeView inherits VerticalLayout {
                         }
 
                         Rectangle {
-                            width: min(116px, hk2-badge.preferred-width);
+                            width: min(116px, min(hk2-badge.preferred-width, max(40px, parent.width - live-badge-rect.width - Theme.space-2)));
                             height: 20px;
                             border-radius: Theme.radius-sm;
                             background: Theme.bg-surface-subtle;

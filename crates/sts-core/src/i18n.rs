@@ -185,7 +185,7 @@ pub const fn hotkey_warning_prefix(lang: UiLanguage) -> &'static str {
 pub const fn hotkey_warning_suffix(lang: UiLanguage) -> &'static str {
     match lang {
         UiLanguage::Vietnamese => {
-            "; các phím tắt còn lại vẫn hoạt động. Đổi phím trong Settings → Chung."
+            "; các phím tắt còn lại vẫn hoạt động. Đổi phím trong Cài đặt → Chung."
         }
         UiLanguage::English => {
             "; remaining hotkeys are still active. Change them in Settings → General."

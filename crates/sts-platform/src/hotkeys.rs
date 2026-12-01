@@ -694,7 +694,7 @@ mod tests {
             "warning must mention conflicted shortcut: {warning}"
         );
         assert!(
-            warning.contains("Settings"),
+            warning.contains("Cài đặt"),
             "warning must guide user to Settings: {warning}"
         );
         Ok(())
@@ -777,7 +777,7 @@ mod tests {
 
         assert!(vi.contains("Ctrl+Shift+H"));
         assert!(vi.contains("Ẩn/hiện Live Overlay"));
-        assert!(vi.contains("Settings → Chung"));
+        assert!(vi.contains("Cài đặt → Chung"));
         assert!(en.contains("Ctrl+Shift+H"));
         assert!(en.contains("Show/Hide Live Overlay"));
         assert!(en.contains("Settings → General"));

@@ -1059,17 +1059,13 @@ fn position_live_inplace_window(
     ));
 }
 
-fn position_live_controls_window(
-    window: &LiveControlsWindow,
-    monitor: &MonitorGeometry,
-    rect: PhysicalRect,
-) {
+fn compute_live_controls_position(monitor: &MonitorGeometry, rect: PhysicalRect) -> (i32, i32) {
     let scale = if monitor.scale_factor.is_finite() && monitor.scale_factor > 0.0 {
         monitor.scale_factor
     } else {
         1.0
     };
-    let pill_w = (500.0 * scale).round() as i32;
+    let pill_w = (580.0 * scale).round() as i32;
     let pill_h = (86.0 * scale).round() as i32;
     let margin = (12.0 * scale).round() as i32;
 
@@ -1101,6 +1097,15 @@ fn position_live_controls_window(
     }
     .clamp(min_y, max_y);
 
+    (target_x, target_y)
+}
+
+fn position_live_controls_window(
+    window: &LiveControlsWindow,
+    monitor: &MonitorGeometry,
+    rect: PhysicalRect,
+) {
+    let (target_x, target_y) = compute_live_controls_position(monitor, rect);
     window
         .window()
         .set_position(slint::PhysicalPosition::new(target_x, target_y));
@@ -2105,6 +2110,14 @@ fn apply_ui_event(
         UiEvent::ShowMainWindow { tab, onboarding } => {
             if let Some(main_win) = handles.main_window.upgrade() {
                 let state = main_win.global::<AppState>();
+                if let Ok(cfg) = last_config.lock() {
+                    let has_gemini = state.get_has_gemini_key();
+                    let has_openai = state.get_has_openai_key();
+                    apply_config_to_app_state(&state, &cfg, detect_display_server().is_wayland());
+                    state.set_ai_provider_configured(resolve_ai_configured(
+                        &cfg, has_gemini, has_openai,
+                    ));
+                }
                 let was_onboarding = state.get_show_onboarding();
                 state.set_show_onboarding(onboarding);
                 if onboarding && !was_onboarding {
@@ -2239,7 +2252,9 @@ fn apply_ui_event(
                 state.set_ai_provider_configured(resolve_ai_configured(
                     &config, has_gemini, has_openai,
                 ));
-                state.set_show_onboarding(!config.onboarding_completed);
+                if config.onboarding_completed {
+                    state.set_show_onboarding(false);
+                }
                 apply_readiness_to_app_state(
                     &state,
                     &config,
@@ -2902,6 +2917,88 @@ mod tests {
             main_state.get_hotkey_status_summary().as_str(),
             i18n::hotkey_all_ready(UiLanguage::English)
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn live_controls_position_clamps_to_580px_hud_width() {
+        let monitor = MonitorGeometry {
+            id: 1,
+            name: "Compact".to_owned(),
+            x: 0,
+            y: 0,
+            width: 700,
+            height: 520,
+            scale_factor: 1.0,
+            is_primary: true,
+        };
+        let near_right_rect = PhysicalRect {
+            x: 500,
+            y: 140,
+            width: 200,
+            height: 240,
+        };
+        let (target_x, target_y) = compute_live_controls_position(&monitor, near_right_rect);
+        // 580px HUD + 12px right margin on 700px monitor -> max_x = 108
+        assert_eq!(target_x, 108);
+        assert_eq!(target_y, 140 - 86 - 12);
+    }
+
+    #[test]
+    fn show_main_window_resyncs_unsaved_language_and_settings_saved_keeps_settings_open_during_onboarding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_platform::overlay::NativeOverlayConfigurator;
+
+        ensure_headless_platform();
+
+        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let initial_config = AppConfig {
+            ui_language: UiLanguage::Vietnamese,
+            onboarding_completed: false,
+            ..AppConfig::default()
+        };
+        let (windows, bridge_state) = create_windows_and_bridge_state(
+            &cmd_tx,
+            &initial_config,
+            &[],
+            Arc::new(NativeOverlayConfigurator::new()),
+            None,
+            None,
+            None,
+        )?;
+        let main_state = windows.main_window.global::<AppState>();
+
+        // 1. User opens Settings via tray while onboarding is still incomplete, then saves Settings.
+        bridge_state.apply_event(UiEvent::ShowSettings {
+            tab: 1,
+            config: Box::new(initial_config.clone()),
+            model_statuses: Vec::new(),
+            show_wayland_notice: false,
+            has_gemini_key: false,
+            has_openai_key: false,
+            has_deepl_key: false,
+        });
+        assert!(!main_state.get_show_onboarding());
+
+        bridge_state.apply_event(UiEvent::SettingsSaved {
+            config: Box::new(initial_config.clone()),
+            status_text: "Saved".to_owned(),
+        });
+        assert!(
+            !main_state.get_show_onboarding(),
+            "saving Settings opened from tray must not kick user back to onboarding mid-edit"
+        );
+
+        // 2. User flips language preview unsaved, closes window, and reopens via tray ShowMainWindow.
+        main_state.set_ui_language_index(1);
+        main_state.set_is_english(true);
+        bridge_state.apply_event(UiEvent::ShowMainWindow {
+            tab: Some(0),
+            onboarding: true,
+        });
+        assert_eq!(main_state.get_ui_language_index(), 0);
+        assert!(!main_state.get_is_english());
 
         Ok(())
     }

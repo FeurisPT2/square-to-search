@@ -675,6 +675,63 @@ fn format_live_status_text(
     }
 }
 
+fn crop_backdrop_patch_to_rect(
+    patch: &BackdropPatch,
+    target: PhysicalRect,
+) -> Option<BackdropPatch> {
+    if patch.width == 0 || patch.height == 0 || target.is_empty() {
+        return None;
+    }
+    let expected_len = (patch.width as usize)
+        .checked_mul(patch.height as usize)?
+        .checked_mul(4)?;
+    if patch.rgba.len() != expected_len {
+        return None;
+    }
+
+    let px0 = patch.rect.x;
+    let py0 = patch.rect.y;
+    let px1 = px0.saturating_add(patch.width);
+    let py1 = py0.saturating_add(patch.height);
+
+    let tx0 = target.x;
+    let ty0 = target.y;
+    let tx1 = tx0.saturating_add(target.width);
+    let ty1 = ty0.saturating_add(target.height);
+
+    let ix0 = tx0.max(px0);
+    let iy0 = ty0.max(py0);
+    let ix1 = tx1.min(px1);
+    let iy1 = ty1.min(py1);
+    if ix1 <= ix0 || iy1 <= iy0 {
+        return None;
+    }
+
+    let iw = ix1 - ix0;
+    let ih = iy1 - iy0;
+    let ox = (ix0 - px0) as usize;
+    let oy = (iy0 - py0) as usize;
+    let src_stride = (patch.width as usize) * 4;
+    let row_bytes = (iw as usize) * 4;
+    let mut rgba = Vec::with_capacity((ih as usize).saturating_mul(row_bytes));
+    for row in 0..(ih as usize) {
+        let src_start = (oy + row) * src_stride + ox * 4;
+        rgba.extend_from_slice(&patch.rgba[src_start..src_start + row_bytes]);
+    }
+
+    Some(BackdropPatch {
+        rect: PhysicalRect {
+            x: ix0,
+            y: iy0,
+            width: iw,
+            height: ih,
+        },
+        width: iw,
+        height: ih,
+        rgba,
+    })
+}
+
 fn render_single_block(
     index: usize,
     frame: &CaptureFrame,
@@ -701,11 +758,11 @@ fn render_single_block(
 
     let (backdrop_patch, masks) = match backdrop_mode {
         LiveBackdropMode::Erase => match render_erase_patch(frame, line_rects) {
-            Some((patch, masks)) => (Some(patch), Some(masks)),
+            Some((patch, masks)) => (crop_backdrop_patch_to_rect(&patch, block.bbox), Some(masks)),
             None => (None, None),
         },
         LiveBackdropMode::Blur => match render_blur_patch(frame, line_rects, bg_rgba) {
-            Some((patch, masks)) => (Some(patch), Some(masks)),
+            Some((patch, masks)) => (crop_backdrop_patch_to_rect(&patch, block.bbox), Some(masks)),
             None => (None, None),
         },
         LiveBackdropMode::SolidFill => {
@@ -889,14 +946,18 @@ fn render_pairs_with_cache(
     out
 }
 
-fn encode_vision_png(frame: &CaptureFrame, max_dim: u32) -> Result<Vec<u8>, String> {
+fn encode_vision_png(
+    frame: &CaptureFrame,
+    max_dim: u32,
+    lang: UiLanguage,
+) -> Result<Vec<u8>, String> {
     let limit = sanitize_max_ocr_dim(max_dim);
     let max_edge = frame.width.max(frame.height);
     if max_edge <= limit || frame.width == 0 || frame.height == 0 {
-        return encode_frame_as_png(frame);
+        return encode_frame_as_png(frame, lang);
     }
     if frame.rgba.len() != frame.expected_byte_len() {
-        return encode_frame_as_png(frame);
+        return encode_frame_as_png(frame, lang);
     }
 
     let limit_f = f64::from(limit);
@@ -913,7 +974,7 @@ fn encode_vision_png(frame: &CaptureFrame, max_dim: u32) -> Result<Vec<u8>, Stri
         frame.height,
         frame.rgba.as_slice(),
     ) else {
-        return encode_frame_as_png(frame);
+        return encode_frame_as_png(frame, lang);
     };
     let resized =
         image::imageops::resize(&src, new_w, new_h, image::imageops::FilterType::Triangle);
@@ -923,7 +984,7 @@ fn encode_vision_png(frame: &CaptureFrame, max_dim: u32) -> Result<Vec<u8>, Stri
         scale_factor: frame.scale_factor,
         rgba: resized.into_raw(),
     };
-    encode_frame_as_png(&scaled)
+    encode_frame_as_png(&scaled, lang)
 }
 
 /// Spawns the asynchronous continuous Live Translate loop on the current Tokio runtime with
@@ -1229,8 +1290,10 @@ async fn run_vision_ocr_pass(
     vision: &dyn VisionAiProvider,
 ) -> Result<Option<(Vec<(TextBlock, String)>, String)>, UiEvent> {
     let png_bytes =
-        encode_vision_png(cropped, config.max_ocr_dim).map_err(|detail| UiEvent::ShowToast {
-            message: i18n::live_error_ocr(config.ui_language, &detail),
+        encode_vision_png(cropped, config.max_ocr_dim, config.ui_language).map_err(|detail| {
+            UiEvent::ShowToast {
+                message: i18n::live_error_ocr(config.ui_language, &detail),
+            }
         })?;
 
     if current_gen.load(Ordering::SeqCst) != my_gen {
@@ -1830,6 +1893,133 @@ mod tests {
         handle.stop();
         tokio::task::yield_now().await;
         assert!(handle.is_finished());
+    }
+
+    #[test]
+    fn render_single_block_crops_backdrop_patch_to_exact_block_bbox()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bbox = PhysicalRect {
+            x: 30,
+            y: 30,
+            width: 60,
+            height: 24,
+        };
+        // Outer padding region (beyond 6px around bbox, still inside 14px patch_rect)
+        // is painted bright magenta, while the bubble interior + 6px border is white with dark ink.
+        let mut frame = CaptureFrame {
+            width: 160,
+            height: 120,
+            scale_factor: 1.0,
+            rgba: vec![255; 160 * 120 * 4],
+        };
+        for y in 0..120u32 {
+            for x in 0..160u32 {
+                let in_bubble_and_strip = x >= bbox.x - 6
+                    && x < bbox.x + bbox.width + 6
+                    && y >= bbox.y - 6
+                    && y < bbox.y + bbox.height + 6;
+                let px = if in_bubble_and_strip {
+                    [250, 250, 250, 255]
+                } else {
+                    [255, 0, 255, 255]
+                };
+                let idx = ((y * 160 + x) * 4) as usize;
+                frame.rgba[idx..idx + 4].copy_from_slice(&px);
+            }
+        }
+        // Dark ink stripe strictly inside bbox
+        for y in 36..48u32 {
+            for x in 38..82u32 {
+                let idx = ((y * 160 + x) * 4) as usize;
+                frame.rgba[idx..idx + 4].copy_from_slice(&[20, 20, 20, 255]);
+            }
+        }
+
+        // Also directly verify crop_backdrop_patch_to_rect extracts exact inner bbox pixels
+        // from a 14px-padded BackdropPatch without outer border bleed.
+        let padded_rect = PhysicalRect {
+            x: bbox.x - 14,
+            y: bbox.y - 14,
+            width: bbox.width + 28,
+            height: bbox.height + 28,
+        };
+        let mut padded_rgba =
+            vec![0u8; (padded_rect.width as usize) * (padded_rect.height as usize) * 4];
+        for py in 0..padded_rect.height {
+            for px in 0..padded_rect.width {
+                let fx = padded_rect.x + px;
+                let fy = padded_rect.y + py;
+                let in_bbox = fx >= bbox.x
+                    && fx < bbox.x + bbox.width
+                    && fy >= bbox.y
+                    && fy < bbox.y + bbox.height;
+                let color = if in_bbox {
+                    [(fx - bbox.x) as u8, (fy - bbox.y) as u8, 200, 255]
+                } else {
+                    [255, 0, 255, 255]
+                };
+                let idx = ((py * padded_rect.width + px) * 4) as usize;
+                padded_rgba[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+        let synthetic_padded = BackdropPatch {
+            rect: padded_rect,
+            width: padded_rect.width,
+            height: padded_rect.height,
+            rgba: padded_rgba,
+        };
+        let cropped =
+            crop_backdrop_patch_to_rect(&synthetic_padded, bbox).ok_or("expected cropped patch")?;
+        assert_eq!(cropped.rect, bbox);
+        assert_eq!((cropped.width, cropped.height), (bbox.width, bbox.height));
+        for by in 0..bbox.height {
+            for bx in 0..bbox.width {
+                let idx = ((by * bbox.width + bx) * 4) as usize;
+                assert_eq!(&cropped.rgba[idx..idx + 4], &[bx as u8, by as u8, 200, 255]);
+            }
+        }
+
+        let block = TextBlock {
+            bbox,
+            lines: vec![bbox],
+            text: "HELLO".to_owned(),
+            is_vertical: false,
+        };
+        let cfg = LiveLoopConfig::from_app_config(&AppConfig::default());
+
+        for mode in [LiveBackdropMode::Erase, LiveBackdropMode::Blur] {
+            let rendered = render_single_block(1, &frame, &block, "Xin chào", &cfg, mode, true);
+            let patch = rendered
+                .backdrop_patch
+                .as_ref()
+                .ok_or("expected backdrop_patch")?;
+            assert_eq!(
+                patch.rect, bbox,
+                "patch.rect must match exact block.bbox without 14px padding bleed for {mode:?}"
+            );
+            assert_eq!((patch.width, patch.height), (bbox.width, bbox.height));
+            assert_eq!(
+                patch.rgba.len(),
+                (bbox.width as usize) * (bbox.height as usize) * 4
+            );
+            for px in patch.rgba.as_chunks::<4>().0 {
+                assert!(
+                    !(px[0] > 230 && px[1] < 30 && px[2] > 230),
+                    "outer magenta padding bled into cropped backdrop patch for {mode:?}: {px:?}"
+                );
+            }
+
+            let rows = crate::ui_bridge::live_blocks_to_rows(&[rendered]);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (
+                    rows[0].backdrop_image.size().width,
+                    rows[0].backdrop_image.size().height
+                ),
+                (bbox.width, bbox.height)
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]

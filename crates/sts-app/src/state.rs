@@ -198,9 +198,14 @@ async fn clear_provider_secret(
 }
 
 /// Encodes an RGBA8 [`CaptureFrame`] into PNG bytes for multimodal Vision AI requests.
-pub fn encode_frame_as_png(frame: &CaptureFrame) -> Result<Vec<u8>, String> {
+pub fn encode_frame_as_png(frame: &CaptureFrame, lang: UiLanguage) -> Result<Vec<u8>, String> {
     if frame.width == 0 || frame.height == 0 || frame.rgba.len() != frame.expected_byte_len() {
-        return Err("Khung hình vùng chọn không hợp lệ để mã hóa PNG.".to_owned());
+        return Err(bi(
+            lang,
+            "Khung hình vùng chọn không hợp lệ để mã hóa PNG.",
+            "Selected region frame is invalid for PNG encoding.",
+        )
+        .to_owned());
     }
     let mut png_bytes = Vec::new();
     let encoder = PngEncoder::new(&mut png_bytes);
@@ -211,7 +216,16 @@ pub fn encode_frame_as_png(frame: &CaptureFrame) -> Result<Vec<u8>, String> {
             frame.height,
             ExtendedColorType::Rgba8,
         )
-        .map_err(|err| format!("Không thể mã hóa ảnh vùng chọn sang PNG: {err}"))?;
+        .map_err(|err| {
+            format!(
+                "{}: {err}",
+                bi(
+                    lang,
+                    "Không thể mã hóa ảnh vùng chọn sang PNG",
+                    "Failed to encode selected region image as PNG",
+                )
+            )
+        })?;
     Ok(png_bytes)
 }
 
@@ -964,7 +978,7 @@ impl AppController {
                     }
                 };
 
-                let png_bytes = match encode_frame_as_png(&cropped) {
+                let png_bytes = match encode_frame_as_png(&cropped, lang) {
                     Ok(bytes) => bytes,
                     Err(message) => {
                         let _ = self.ui_tx.send(UiEvent::AskAiStreamError { message });
@@ -1187,16 +1201,14 @@ impl AppController {
                     (OcrLanguagePack::CjkEn, OcrModelTier::Mobile)
                 };
 
+                let lang = self.config.ui_language;
                 let Some(spec) = self.services.model_manifest.find(pack, tier).cloned() else {
                     let _ = self.ui_tx.send(UiEvent::StarterDownloadFailed {
-                        message: format!(
-                            "Không tìm thấy gói model {pack:?} ({tier:?}) trong manifest."
-                        ),
+                        message: missing_model_pack_message(lang, pack, tier),
                     });
                     return true;
                 };
 
-                let lang = self.config.ui_language;
                 let _ = self.ui_tx.send(UiEvent::StarterDownloadProgress {
                     progress: 0.0,
                     status_text: format!(
@@ -1598,16 +1610,14 @@ impl AppController {
             }
 
             AppCommand::DownloadModelPack { pack, tier } => {
+                let lang = self.config.ui_language;
                 let Some(spec) = self.services.model_manifest.find(pack, tier).cloned() else {
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: format!(
-                            "Không tìm thấy gói model {pack:?} ({tier:?}) trong manifest."
-                        ),
+                        message: missing_model_pack_message(lang, pack, tier),
                     });
                     return true;
                 };
 
-                let lang = self.config.ui_language;
                 let ui_tx = self.ui_tx.clone();
                 let progress_cb: ProgressCallback = Arc::new(move |p: DownloadProgress| {
                     let progress = if p.total_bytes > 0 {
@@ -1734,10 +1744,16 @@ impl AppController {
                 tracing::info!(?rect, "handling ConfirmLiveRegion command");
                 self.stop_live_session_silent();
                 self.live_selecting_region = false;
+                let lang = self.config.ui_language;
 
                 let Some(active) = self.active_capture.take() else {
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: "Chưa có khung hình chọn vùng Live Translate.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Chưa có khung hình chọn vùng Live Translate.",
+                            "No Live Translate region capture frame available.",
+                        )
+                        .to_owned(),
                     });
                     return true;
                 };
@@ -1746,7 +1762,12 @@ impl AppController {
                 if crop_physical.is_empty() {
                     let _ = self.ui_tx.send(UiEvent::HideSnipOverlay);
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: "Vùng chọn Live Translate quá nhỏ hoặc không hợp lệ.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Vùng chọn Live Translate quá nhỏ hoặc không hợp lệ.",
+                            "Selected Live Translate region is too small or invalid.",
+                        )
+                        .to_owned(),
                     });
                     return true;
                 }
@@ -1832,9 +1853,15 @@ impl AppController {
                         );
                     }
                     Err(err) => {
+                        let lang = self.config.ui_language;
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
                             message: format!(
-                                "Không thể chụp cửa sổ đích cho Live Translate: {err}"
+                                "{}: {err}",
+                                bi(
+                                    lang,
+                                    "Không thể chụp cửa sổ đích cho Live Translate",
+                                    "Failed to capture target window for Live Translate",
+                                )
                             ),
                         });
                     }
@@ -1992,6 +2019,7 @@ impl AppController {
     }
 
     async fn reload_providers(&mut self, rebuild_translator: bool) -> Option<String> {
+        let lang = self.config.ui_language;
         let mut warning_notice = None;
         if translate_config_needs_keyring(&self.config.translate) {
             match load_provider_secrets(&self.services.secrets).await {
@@ -2001,9 +2029,14 @@ impl AppController {
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "failed to load secrets from OS keyring");
-                    warning_notice = Some(format!(
-                        "Không thể đọc API key từ OS Keyring ({err}); tạm thời dùng cấu hình hiện có."
-                    ));
+                    warning_notice = Some(match lang {
+                        UiLanguage::Vietnamese => format!(
+                            "Không thể đọc API key từ OS Keyring ({err}); tạm thời dùng cấu hình hiện có."
+                        ),
+                        UiLanguage::English => format!(
+                            "Unable to read API key from OS Keyring ({err}); temporarily using existing configuration."
+                        ),
+                    });
                 }
             }
         }
@@ -2051,10 +2084,16 @@ impl AppController {
                             ))
                         });
                     self.shared_translator.replace(fallback);
-                    warning_notice = Some(format!(
-                        "Nhà cung cấp dịch `{}` chưa sẵn sàng ({err}); tạm thời chuyển về Free Web.",
-                        self.config.translate.provider
-                    ));
+                    warning_notice = Some(match lang {
+                        UiLanguage::Vietnamese => format!(
+                            "Nhà cung cấp dịch `{}` chưa sẵn sàng ({err}); tạm thời chuyển về Free Web.",
+                            self.config.translate.provider
+                        ),
+                        UiLanguage::English => format!(
+                            "Translation provider `{}` is not ready ({err}); temporarily falling back to Free Web.",
+                            self.config.translate.provider
+                        ),
+                    });
                 }
             }
         }
@@ -2428,7 +2467,12 @@ impl AppController {
 
     fn crop_active_selection(&self, rect: LogicalRect) -> Result<CaptureFrame, String> {
         let Some(active) = &self.active_capture else {
-            return Err("Chưa có khung hình chụp màn hình đang hoạt động.".to_owned());
+            return Err(bi(
+                self.config.ui_language,
+                "Chưa có khung hình chụp màn hình đang hoạt động.",
+                "No active screen capture frame available.",
+            )
+            .to_owned());
         };
         let physical = logical_to_physical_crop(rect, &active.monitor);
         crop_frame(&active.frame, physical).map_err(|err| err.to_string())
@@ -2448,7 +2492,12 @@ impl AppController {
 
         if self.active_capture.is_none() {
             let _ = self.ui_tx.send(UiEvent::ShowCardError {
-                message: "Chưa có khung hình chụp màn hình đang hoạt động.".to_owned(),
+                message: bi(
+                    self.config.ui_language,
+                    "Chưa có khung hình chụp màn hình đang hoạt động.",
+                    "No active screen capture frame available.",
+                )
+                .to_owned(),
             });
             return;
         }
@@ -2591,6 +2640,21 @@ const fn bi(lang: UiLanguage, vi: &'static str, en: &'static str) -> &'static st
     }
 }
 
+fn missing_model_pack_message(
+    lang: UiLanguage,
+    pack: OcrLanguagePack,
+    tier: OcrModelTier,
+) -> String {
+    match lang {
+        UiLanguage::Vietnamese => {
+            format!("Không tìm thấy gói model {pack:?} ({tier:?}) trong manifest.")
+        }
+        UiLanguage::English => {
+            format!("Model pack {pack:?} ({tier:?}) was not found in the manifest.")
+        }
+    }
+}
+
 fn join_ocr_lines(lines: &[OcrLine]) -> String {
     let mut out = String::new();
     for line in lines {
@@ -2686,7 +2750,7 @@ mod tests {
             scale_factor: 1.0,
             rgba: vec![200; 4 * 3 * 4],
         };
-        let encoded = encode_frame_as_png(&frame);
+        let encoded = encode_frame_as_png(&frame, UiLanguage::Vietnamese);
         assert!(encoded.is_ok(), "expected valid PNG encoding: {encoded:?}");
         let png = encoded.unwrap_or_default();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -2697,7 +2761,10 @@ mod tests {
             scale_factor: 1.0,
             rgba: vec![0; 4],
         };
-        assert!(encode_frame_as_png(&bad_frame).is_err());
+        let err_vi = encode_frame_as_png(&bad_frame, UiLanguage::Vietnamese);
+        assert!(err_vi.is_err());
+        let err_en = encode_frame_as_png(&bad_frame, UiLanguage::English);
+        assert!(matches!(err_en, Err(ref msg) if msg.is_ascii() && msg.contains("invalid")));
 
         let zero_frame = CaptureFrame {
             width: 0,
@@ -2705,7 +2772,7 @@ mod tests {
             scale_factor: 1.0,
             rgba: Vec::new(),
         };
-        assert!(encode_frame_as_png(&zero_frame).is_err());
+        assert!(encode_frame_as_png(&zero_frame, UiLanguage::English).is_err());
     }
 
     #[test]
@@ -3540,6 +3607,124 @@ mod tests {
 
         cmd_tx.send(AppCommand::Quit)?;
         let _ = handle.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn english_ui_language_localizes_controller_error_and_warning_messages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_core::types::UiLanguage;
+
+        struct FailingSecretStore;
+        impl SecretStore for FailingSecretStore {
+            fn get_secret(&self, _slot: SecretSlot) -> Result<Option<String>, PlatformError> {
+                Err(PlatformError::SecretStoreFailed(
+                    "keyring locked".to_owned(),
+                ))
+            }
+
+            fn set_secret(&self, _slot: SecretSlot, _value: &str) -> Result<(), PlatformError> {
+                Ok(())
+            }
+
+            fn delete_secret(&self, _slot: SecretSlot) -> Result<(), PlatformError> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::TempDir::new()?;
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(Vec::new()));
+        let translator = Arc::new(TestCountingTranslator::new());
+
+        let mut services = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+        );
+        services.secrets = Arc::new(FailingSecretStore);
+        let pack_dir = services
+            .model_store
+            .pack_dir(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::create_dir_all(&pack_dir)?;
+        let paths = services
+            .model_store
+            .pack_paths(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::write(&paths.det, b"det")?;
+        std::fs::write(&paths.rec, b"rec")?;
+        std::fs::write(&paths.dict, b"dict")?;
+        let mut initial_cfg = AppConfig {
+            ui_language: UiLanguage::English,
+            onboarding_completed: true,
+            ..AppConfig::default()
+        };
+        initial_cfg.translate.provider = "gemini".to_owned();
+        services.config_store.save(&initial_cfg)?;
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        // 1. ConfirmLiveRegion without active capture -> English toast.
+        cmd_tx.send(AppCommand::ConfirmLiveRegion(LogicalRect {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 80.0,
+        }))?;
+        // 2. ToggleLiveTranslate + empty ConfirmLiveRegion -> English invalid-region toast.
+        cmd_tx.send(AppCommand::ToggleLiveTranslate)?;
+        cmd_tx.send(AppCommand::ConfirmLiveRegion(LogicalRect {
+            x: 10.0,
+            y: 10.0,
+            width: 0.0,
+            height: 0.0,
+        }))?;
+        // 3. SelectLiveWindow (stub ScreenCapturer fails capture_window) -> English toast.
+        cmd_tx.send(AppCommand::SelectLiveWindow(42))?;
+        // 4. RunQuickTranslate without active capture -> English ShowCardError.
+        cmd_tx.send(AppCommand::RunQuickTranslate(LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 40.0,
+        }))?;
+        // 5. SaveSettings with keyring-backed provider on failing secret store -> English warnings.
+        cmd_tx.send(AppCommand::SaveSettings(initial_cfg))?;
+
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+
+        let mut messages = Vec::new();
+        while let Ok(ev) = ui_rx.try_recv() {
+            match ev {
+                UiEvent::ShowToast { message } | UiEvent::ShowCardError { message } => {
+                    messages.push(message);
+                }
+                _ => {}
+            }
+        }
+
+        assert!(
+            messages.len() >= 5,
+            "expected at least 5 error/warning messages, got {messages:?}"
+        );
+        for msg in &messages {
+            assert!(
+                msg.is_ascii(),
+                "expected English-only ASCII message when ui_language == English, got: {msg}"
+            );
+        }
+        let missing_en = missing_model_pack_message(
+            UiLanguage::English,
+            OcrLanguagePack::CjkEn,
+            OcrModelTier::Mobile,
+        );
+        assert!(missing_en.is_ascii() && missing_en.contains("not found"));
         Ok(())
     }
 }
