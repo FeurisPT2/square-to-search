@@ -1,0 +1,1242 @@
+import { Button, ComboBox, LineEdit, ScrollView, Switch } from "std-widgets.slint";
+import { AppActions, AppState, Theme } from "globals.slint";
+
+component StepPill inherits Rectangle {
+    in property <string> step-num;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> completed: false;
+    callback clicked();
+
+    height: 30px;
+    width: pill-layout.preferred-width;
+    border-radius: Theme.radius-pill;
+    background: root.active ? Theme.accent-soft
+        : root.completed ? Theme.success-bg
+        : (ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
+    border-width: 1px;
+    border-color: root.active ? Theme.accent-border
+        : root.completed ? Theme.success-border
+        : Theme.border;
+
+    animate background { duration: 150ms; }
+    animate border-color { duration: 150ms; }
+
+    pill-layout := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: root.active ? Theme.accent
+                : root.completed ? Theme.success-border
+                : Theme.bg-surface-subtle;
+            y: (parent.height - self.height) / 2;
+
+            Text {
+                text: root.completed && !root.active ? "✓" : root.step-num;
+                color: root.active || root.completed ? Theme.on-accent : Theme.text-muted;
+                font-size: 0.65rem;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent-text
+                : root.completed ? Theme.success-text
+                : Theme.text-secondary;
+            font-size: Theme.font-xs;
+            font-weight: root.active ? 700 : 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SegmentOptionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: root.selected ? Theme.accent : (ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface-subtle);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+
+    animate background { duration: 150ms; }
+    animate border-color { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.on-accent : Theme.text-primary;
+            font-size: Theme.font-xs;
+            font-weight: root.selected ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ProfilePresetCard inherits Rectangle {
+    in property <string> badge;
+    in property <string> recommended-tag: "";
+    in property <string> title;
+    in property <string> description;
+    in property <string> footer-label;
+    in property <bool> selected: false;
+    callback clicked();
+
+    border-radius: Theme.radius-md;
+    background: root.selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+
+    animate background { duration: 150ms; }
+    animate border-color { duration: 150ms; }
+
+    VerticalLayout {
+        padding: Theme.space-4;
+        spacing: Theme.space-2;
+        alignment: space-between;
+
+        VerticalLayout {
+            spacing: Theme.space-2;
+
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                alignment: space-between;
+
+                Rectangle {
+                    width: tag-layout.preferred-width;
+                    height: 22px;
+                    border-radius: Theme.radius-pill;
+                    background: root.selected ? Theme.accent : Theme.bg-surface-subtle;
+                    border-width: 1px;
+                    border-color: root.selected ? Theme.accent : Theme.border;
+
+                    tag-layout := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: center;
+
+                        Text {
+                            text: root.badge;
+                            color: root.selected ? Theme.on-accent : Theme.text-secondary;
+                            font-size: 0.68rem;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if root.recommended-tag != "" : Rectangle {
+                    width: rec-layout.preferred-width;
+                    height: 22px;
+                    border-radius: Theme.radius-pill;
+                    background: Theme.success-bg;
+                    border-width: 1px;
+                    border-color: Theme.success-border;
+
+                    rec-layout := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: center;
+
+                        Text {
+                            text: root.recommended-tag;
+                            color: Theme.success-text;
+                            font-size: 0.68rem;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.font-body;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: root.description;
+                color: Theme.text-secondary;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+        }
+
+        Text {
+            text: root.footer-label;
+            color: root.selected ? Theme.accent-text : Theme.text-muted;
+            font-size: Theme.font-xs;
+            font-weight: root.selected ? 700 : 500;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HotkeyGuideRow inherits Rectangle {
+    in property <string> shortcut;
+    in property <string> title;
+    in property <string> description;
+
+    border-radius: Theme.radius-sm;
+    background: Theme.bg-surface-subtle;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    HorizontalLayout {
+        padding: Theme.space-3;
+        spacing: Theme.space-3;
+
+        Rectangle {
+            width: 124px;
+            height: 30px;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            y: (parent.height - self.height) / 2;
+
+            Text {
+                text: root.shortcut;
+                color: Theme.accent-text;
+                font-size: Theme.font-xs;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            alignment: center;
+
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.font-sm;
+                font-weight: 600;
+            }
+
+            Text {
+                text: root.description;
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component OnboardingView inherits Rectangle {
+    background: Theme.bg-window;
+
+    private property <float> clamped-progress: AppState.starter-download-progress.clamp(0.0, 1.0);
+    private property <int> progress-pct: Math.round(root.clamped-progress * 100);
+    private property <bool> starter-installed: AppState.model-packs.length > 0 && AppState.model-packs[0].installed;
+    private property <int> current-step: AppState.onboarding-step.clamp(0, 2);
+
+    VerticalLayout {
+        // Top header bar: Brand + 3 step pills + Skip
+        Rectangle {
+            background: Theme.bg-surface;
+
+            VerticalLayout {
+                padding-left: Theme.space-5;
+                padding-right: Theme.space-5;
+                padding-top: Theme.space-3;
+                padding-bottom: Theme.space-3;
+
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+
+                    // Identity badge
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.accent;
+                            y: (parent.height - self.height) / 2;
+
+                            Text {
+                                text: "S2S";
+                                color: Theme.on-accent;
+                                font-size: 0.65rem;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: "Square to Search";
+                            color: Theme.text-primary;
+                            font-size: Theme.font-sm;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Centered step pills
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: Theme.space-2;
+
+                        StepPill {
+                            step-num: "1";
+                            label: AppState.is-english ? "Welcome" : "Chào mừng";
+                            active: root.current-step == 0;
+                            completed: root.current-step > 0;
+                            clicked => { AppState.onboarding-step = 0; }
+                        }
+
+                        StepPill {
+                            step-num: "2";
+                            label: "OCR & Live";
+                            active: root.current-step == 1;
+                            completed: root.current-step > 1;
+                            clicked => { AppState.onboarding-step = 1; }
+                        }
+
+                        StepPill {
+                            step-num: "3";
+                            label: AppState.is-english ? "Ready" : "Sẵn sàng";
+                            active: root.current-step == 2;
+                            clicked => { AppState.onboarding-step = 2; }
+                        }
+                    }
+
+                    // Skip CTA
+                    Button {
+                        text: AppState.is-english ? "Skip" : "Bỏ qua";
+                        clicked => { AppActions.complete-onboarding(false); }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        // Scrollable step body
+        step-scroll := ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                width: step-scroll.visible-width;
+                padding-left: Theme.space-5;
+                padding-right: Theme.space-5;
+                padding-top: Theme.space-3;
+                padding-bottom: Theme.space-3;
+                spacing: Theme.space-3;
+                alignment: start;
+
+                // =============================================================
+                // STEP 0: WELCOME, LANGUAGE & READING PROFILE
+                // =============================================================
+                if root.current-step == 0 : VerticalLayout {
+                    spacing: Theme.space-4;
+                    alignment: start;
+
+                    // Hero summary + live language toggle
+                    Rectangle {
+                        border-radius: Theme.radius-lg;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: Theme.space-4;
+                            spacing: Theme.space-3;
+
+                            VerticalLayout {
+                                spacing: 4px;
+
+                                Text {
+                                    text: AppState.is-english
+                                        ? "Welcome to Square to Search"
+                                        : "Chào mừng đến với Square to Search";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.font-title;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+
+                                Text {
+                                    text: AppState.is-english
+                                        ? "Drag any square on your screen to run visual search, extract text offline, ask Vision AI, or translate comics live as you scroll."
+                                        : "Kéo chọn một khung vuông bất kỳ trên màn hình để tìm ảnh tương tự, chép chữ offline, hỏi AI hoặc dịch truyện tranh trực tiếp khi cuộn trang.";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-sm;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border-subtle;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-3;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+
+                                    Text {
+                                        text: AppState.is-english ? "Interface language" : "Ngôn ngữ giao diện";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Switch immediately between Vietnamese and English."
+                                            : "Chuyển đổi tức thì giữa Tiếng Việt và English.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+                                    alignment: end;
+
+                                    SegmentOptionButton {
+                                        width: 112px;
+                                        label: "Tiếng Việt";
+                                        selected: AppState.ui-language-index == 0;
+                                        clicked => {
+                                            AppState.ui-language-index = 0;
+                                            AppState.is-english = false;
+                                        }
+                                    }
+
+                                    SegmentOptionButton {
+                                        width: 112px;
+                                        label: "English";
+                                        selected: AppState.ui-language-index == 1;
+                                        clicked => {
+                                            AppState.ui-language-index = 1;
+                                            AppState.is-english = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Profile preset cards
+                    VerticalLayout {
+                        spacing: Theme.space-2;
+
+                        Text {
+                            text: AppState.is-english
+                                ? "Choose your primary reading & scanning preset"
+                                : "Chọn phong cách đọc & quét mặc định";
+                            color: Theme.text-primary;
+                            font-size: Theme.font-body;
+                            font-weight: 600;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Theme.space-3;
+
+                            ProfilePresetCard {
+                                width: (parent.width - Theme.space-3) / 2;
+                                badge: "MANGA";
+                                recommended-tag: AppState.is-english ? "Recommended" : "Khuyên dùng";
+                                title: AppState.is-english ? "Manga / Manhwa" : "Đọc Manga / Manhwa";
+                                description: AppState.is-english
+                                    ? "Harmonic text erase (Inpaint), auto comic font & SFX outline matching, and CJK + EN offline OCR."
+                                    : "Tẩy chữ gốc sạch sẽ (Inpaint), tự động khớp font & viền chữ truyện, và OCR cục bộ CJK + EN.";
+                                footer-label: AppState.onboarding-profile == "manga"
+                                    ? (AppState.is-english ? "✓ Active preset" : "✓ Đang chọn")
+                                    : (AppState.is-english ? "Click to select" : "Bấm để chọn");
+                                selected: AppState.onboarding-profile == "manga";
+                                clicked => {
+                                    AppState.onboarding-profile = "manga";
+                                    AppState.live-backdrop-mode-index = 0;
+                                    AppState.live-backdrop-mode-id = "erase";
+                                    AppState.live-auto-match-font = true;
+                                    AppState.ocr-snip-lang-index = 0;
+                                    AppActions.apply-onboarding-profile("manga");
+                                }
+                            }
+
+                            ProfilePresetCard {
+                                width: (parent.width - Theme.space-3) / 2;
+                                badge: "WEB";
+                                title: AppState.is-english ? "Web & Documents" : "Lướt web & Tài liệu";
+                                description: AppState.is-english
+                                    ? "Soft frosted blur backdrop, clean editorial typography, and Vietnamese / Latin OCR support."
+                                    : "Làm mờ nền dịu mắt (Blur), chữ dịch rõ nét và nhận diện tốt Tiếng Việt / Latin.";
+                                footer-label: AppState.onboarding-profile == "web"
+                                    ? (AppState.is-english ? "✓ Active preset" : "✓ Đang chọn")
+                                    : (AppState.is-english ? "Click to select" : "Bấm để chọn");
+                                selected: AppState.onboarding-profile == "web";
+                                clicked => {
+                                    AppState.onboarding-profile = "web";
+                                    AppState.live-backdrop-mode-index = 1;
+                                    AppState.live-backdrop-mode-id = "blur";
+                                    AppState.live-auto-match-font = true;
+                                    AppState.ocr-snip-lang-index = 1;
+                                    AppActions.apply-onboarding-profile("web");
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // STEP 1: OCR SOURCE & LIVE TRANSLATE STYLE
+                // =============================================================
+                if root.current-step == 1 : VerticalLayout {
+                    spacing: Theme.space-3;
+                    alignment: start;
+
+                    // Card A: Switchable Local PP-OCRv5 vs Vision AI API
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: Theme.space-3;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                spacing: Theme.space-3;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Text Recognition Engine (OCR)"
+                                            : "Nguồn nhận diện chữ (OCR)";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-body;
+                                        font-weight: 700;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Choose fast offline local OCR or optional Vision AI API."
+                                            : "Chọn OCR cục bộ chạy offline hoặc kết hợp Vision AI API tùy chọn.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-2;
+
+                                SegmentOptionButton {
+                                    horizontal-stretch: 1;
+                                    label: AppState.is-english
+                                        ? "Local PP-OCRv5 (Offline)"
+                                        : "PP-OCRv5 Cục bộ (Offline)";
+                                    selected: AppState.live-ocr-mode-index == 0;
+                                    clicked => { AppState.live-ocr-mode-index = 0; }
+                                }
+
+                                SegmentOptionButton {
+                                    horizontal-stretch: 1;
+                                    label: AppState.is-english
+                                        ? "Vision AI API (Optional)"
+                                        : "Vision AI API (Tùy chọn)";
+                                    selected: AppState.live-ocr-mode-index == 1;
+                                    clicked => { AppState.live-ocr-mode-index = 1; }
+                                }
+                            }
+
+                            // Option 0: Local PP-OCRv5 Offline
+                            if AppState.live-ocr-mode-index == 0 : Rectangle {
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface-subtle;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+
+                                VerticalLayout {
+                                    padding: Theme.space-3;
+                                    spacing: Theme.space-2;
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-2;
+
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            horizontal-stretch: 1;
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+
+                                                Text {
+                                                    text: "PP-OCRv5 mobile (CJK + EN)";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-sm;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                Rectangle {
+                                                    width: pkg-size-lbl.preferred-width;
+                                                    height: 20px;
+                                                    border-radius: Theme.radius-pill;
+                                                    background: Theme.bg-surface;
+                                                    border-width: 1px;
+                                                    border-color: Theme.border;
+
+                                                    pkg-size-lbl := HorizontalLayout {
+                                                        padding-left: 7px;
+                                                        padding-right: 7px;
+                                                        alignment: center;
+
+                                                        Text {
+                                                            text: "~25 MB";
+                                                            color: Theme.text-secondary;
+                                                            font-size: 0.68rem;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: AppState.is-english
+                                                    ? "Fast CPU/DirectML text detection with SHA-256 verification. Visual Search works right away without downloading."
+                                                    : "Nhận diện chữ nhanh trên CPU/DirectML, kiểm tra SHA-256 tự động. Tìm ảnh luôn dùng được mà không cần tải.";
+                                                color: Theme.text-muted;
+                                                font-size: Theme.font-xs;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        if root.starter-installed && !AppState.starter-downloading : Rectangle {
+                                            width: inst-badge-layout.preferred-width;
+                                            height: 28px;
+                                            border-radius: Theme.radius-pill;
+                                            background: Theme.success-bg;
+                                            border-width: 1px;
+                                            border-color: Theme.success-border;
+                                            y: (parent.height - self.height) / 2;
+
+                                            inst-badge-layout := HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                alignment: center;
+
+                                                Text {
+                                                    text: AppState.is-english ? "✓ Installed" : "✓ Đã cài đặt";
+                                                    color: Theme.success-text;
+                                                    font-size: Theme.font-xs;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if !root.starter-installed || AppState.starter-downloading : Button {
+                                            text: AppState.starter-downloading
+                                                ? (AppState.is-english ? "Downloading..." : "Đang tải...")
+                                                : (AppState.is-english ? "Download now" : "Tải ngay");
+                                            primary: true;
+                                            enabled: !AppState.starter-downloading;
+                                            clicked => { AppActions.start-starter-download(); }
+                                        }
+                                    }
+
+                                    if AppState.starter-downloading || AppState.starter-error-text != "" || !root.starter-installed : VerticalLayout {
+                                        spacing: 6px;
+
+                                        HorizontalLayout {
+                                            spacing: Theme.space-2;
+
+                                            Text {
+                                                text: AppState.starter-error-text != ""
+                                                    ? AppState.starter-error-text
+                                                    : (AppState.starter-downloading || AppState.starter-download-progress > 0.0)
+                                                    ? AppState.starter-status-text
+                                                    : (AppState.is-english
+                                                        ? "Ready to download PP-OCRv5 mobile (CJK + EN) (~25 MB) with SHA-256 verification."
+                                                        : "Sẵn sàng tải gói PP-OCRv5 mobile (CJK + EN) (~25 MB) có kiểm tra SHA-256.");
+                                                color: AppState.starter-error-text != "" ? Theme.danger : Theme.text-secondary;
+                                                font-size: Theme.font-xs;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                            }
+
+                                            if AppState.starter-downloading || AppState.starter-download-progress > 0.0 : Text {
+                                                text: "\{root.progress-pct}%";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.font-xs;
+                                                font-weight: 700;
+                                            }
+                                        }
+
+                                        if AppState.starter-downloading || AppState.starter-download-progress > 0.0 : Rectangle {
+                                            height: 7px;
+                                            border-radius: Theme.radius-pill;
+                                            background: Theme.bg-surface;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            clip: true;
+
+                                            Rectangle {
+                                                x: 0px;
+                                                y: 0px;
+                                                height: 100%;
+                                                width: parent.width * root.clamped-progress;
+                                                border-radius: Theme.radius-pill;
+                                                background: AppState.starter-error-text != "" ? Theme.danger : Theme.accent;
+
+                                                animate width { duration: 180ms; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Option 1: Vision AI API (Optional)
+                            if AppState.live-ocr-mode-index == 1 : Rectangle {
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface-subtle;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+
+                                VerticalLayout {
+                                    padding: Theme.space-3;
+                                    spacing: Theme.space-2;
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-3;
+
+                                        Text {
+                                            text: AppState.is-english ? "Vision AI Provider" : "Nhà cung cấp Vision AI";
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.font-sm;
+                                            vertical-alignment: center;
+                                            width: 150px;
+                                        }
+
+                                        ComboBox {
+                                            model: AppState.is-english
+                                                ? ["Not configured", "Gemini (BYOK)", "OpenAI-compatible (BYOK)", "Ollama Local"]
+                                                : ["Chưa cấu hình", "Gemini (BYOK)", "OpenAI-compatible (BYOK)", "Ollama Local"];
+                                            current-index <=> AppState.ask-ai-provider-index;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+
+                                    if AppState.ask-ai-provider-index == 1 : HorizontalLayout {
+                                        spacing: Theme.space-2;
+
+                                        LineEdit {
+                                            text <=> AppState.gemini-key-input;
+                                            input-type: InputType.password;
+                                            placeholder-text: AppState.has-gemini-key
+                                                ? (AppState.is-english ? "•••••••••••• (saved in Keyring)" : "•••••••••••• (đã lưu trong Keyring)")
+                                                : (AppState.is-english ? "Paste Gemini API key..." : "Dán Gemini API key...");
+                                            horizontal-stretch: 1;
+                                            accepted => {
+                                                if (self.text != "") {
+                                                    AppActions.save-api-key("gemini", self.text);
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: AppState.is-english ? "Save Key" : "Lưu Key";
+                                            primary: true;
+                                            enabled: AppState.gemini-key-input != "";
+                                            clicked => { AppActions.save-api-key("gemini", AppState.gemini-key-input); }
+                                        }
+
+                                        Rectangle {
+                                            width: gem-badge.preferred-width;
+                                            height: 30px;
+                                            border-radius: Theme.radius-pill;
+                                            background: AppState.has-gemini-key ? Theme.success-bg : Theme.bg-surface;
+                                            border-width: 1px;
+                                            border-color: AppState.has-gemini-key ? Theme.success-border : Theme.border;
+
+                                            gem-badge := HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                alignment: center;
+
+                                                Text {
+                                                    text: AppState.has-gemini-key
+                                                        ? "Keyring ✓"
+                                                        : (AppState.is-english ? "Not saved" : "Chưa lưu");
+                                                    color: AppState.has-gemini-key ? Theme.success-text : Theme.text-muted;
+                                                    font-size: Theme.font-xs;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if AppState.ask-ai-provider-index == 2 : VerticalLayout {
+                                        spacing: Theme.space-2;
+
+                                        HorizontalLayout {
+                                            spacing: Theme.space-2;
+
+                                            Text {
+                                                text: "Base URL";
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.font-xs;
+                                                vertical-alignment: center;
+                                                width: 72px;
+                                            }
+
+                                            LineEdit {
+                                                text <=> AppState.openai-base-url;
+                                                placeholder-text: "https://api.openai.com/v1";
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: Theme.space-2;
+
+                                            LineEdit {
+                                                text <=> AppState.openai-key-input;
+                                                input-type: InputType.password;
+                                                placeholder-text: AppState.has-openai-key
+                                                    ? (AppState.is-english ? "•••••••••••• (saved in Keyring)" : "•••••••••••• (đã lưu trong Keyring)")
+                                                    : (AppState.is-english ? "Paste OpenAI-compatible API key..." : "Dán API key OpenAI-compatible...");
+                                                horizontal-stretch: 1;
+                                                accepted => {
+                                                    if (self.text != "") {
+                                                        AppActions.save-api-key("openai", self.text);
+                                                    }
+                                                }
+                                            }
+
+                                            Button {
+                                                text: AppState.is-english ? "Save Key" : "Lưu Key";
+                                                primary: true;
+                                                enabled: AppState.openai-key-input != "";
+                                                clicked => { AppActions.save-api-key("openai", AppState.openai-key-input); }
+                                            }
+
+                                            Rectangle {
+                                                width: oai-badge.preferred-width;
+                                                height: 30px;
+                                                border-radius: Theme.radius-pill;
+                                                background: AppState.has-openai-key ? Theme.success-bg : Theme.bg-surface;
+                                                border-width: 1px;
+                                                border-color: AppState.has-openai-key ? Theme.success-border : Theme.border;
+
+                                                oai-badge := HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    alignment: center;
+
+                                                    Text {
+                                                        text: AppState.has-openai-key
+                                                            ? "Keyring ✓"
+                                                            : (AppState.is-english ? "Not saved" : "Chưa lưu");
+                                                        color: AppState.has-openai-key ? Theme.success-text : Theme.text-muted;
+                                                        font-size: Theme.font-xs;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if AppState.ask-ai-provider-index == 3 : HorizontalLayout {
+                                        spacing: Theme.space-2;
+
+                                        LineEdit {
+                                            text <=> AppState.ollama-base-url;
+                                            placeholder-text: "http://localhost:11434";
+                                            horizontal-stretch: 1;
+                                        }
+
+                                        LineEdit {
+                                            text <=> AppState.ollama-model;
+                                            placeholder-text: "qwen2.5vl:7b";
+                                            width: 160px;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Keys are stored securely in OS Keyring (never in config.toml). If no Vision AI provider is ready, Live Translate automatically falls back to Local OCR."
+                                            : "API key được lưu an toàn trong OS Keyring (không lưu vào config.toml). Nếu chưa sẵn sàng, Live Translate tự dự phòng về OCR cục bộ.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Card B: Backdrop Mode & Auto Match Font
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: Theme.space-3;
+                            spacing: 10px;
+
+                            Text {
+                                text: AppState.is-english
+                                    ? "Live Translate Visual Style"
+                                    : "Giao diện dịch Live Translate";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-body;
+                                font-weight: 700;
+                            }
+
+                            VerticalLayout {
+                                spacing: Theme.space-2;
+
+                                Text {
+                                    text: AppState.is-english ? "Backdrop replacement mode" : "Chế độ xử lý nền chữ";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-xs;
+                                    font-weight: 600;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+
+                                    SegmentOptionButton {
+                                        horizontal-stretch: 1;
+                                        label: AppState.is-english ? "Erase Text" : "Tẩy chữ";
+                                        selected: AppState.live-backdrop-mode-index == 0;
+                                        clicked => {
+                                            AppState.live-backdrop-mode-index = 0;
+                                            AppState.live-backdrop-mode-id = "erase";
+                                        }
+                                    }
+
+                                    SegmentOptionButton {
+                                        horizontal-stretch: 1;
+                                        label: AppState.is-english ? "Frosted Blur" : "Làm mờ";
+                                        selected: AppState.live-backdrop-mode-index == 1;
+                                        clicked => {
+                                            AppState.live-backdrop-mode-index = 1;
+                                            AppState.live-backdrop-mode-id = "blur";
+                                        }
+                                    }
+
+                                    SegmentOptionButton {
+                                        horizontal-stretch: 1;
+                                        label: AppState.is-english ? "Solid Box" : "Hộp phẳng";
+                                        selected: AppState.live-backdrop-mode-index == 2;
+                                        clicked => {
+                                            AppState.live-backdrop-mode-index = 2;
+                                            AppState.live-backdrop-mode-id = "solid-fill";
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border-subtle;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-4;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Auto Match Font & SFX Outlines"
+                                            : "Tự động khớp font & viền chữ SFX";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Automatically pick comic, narration, or display fonts and preserve SFX outlines."
+                                            : "Tự chọn font truyện, chữ dẫn hoặc chữ nổi phù hợp và giữ viền SFX gốc.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Switch {
+                                    checked <=> AppState.live-auto-match-font;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // STEP 2: HOTKEYS, STARTUP & FINAL CTAS
+                // =============================================================
+                if root.current-step == 2 : VerticalLayout {
+                    spacing: Theme.space-3;
+                    alignment: start;
+
+                    // Hotkey cheatsheet card
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: Theme.space-4;
+                            spacing: Theme.space-2;
+
+                            Text {
+                                text: AppState.is-english ? "Global Shortcuts Cheatsheet" : "Bảng phím tắt toàn cục";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-body;
+                                font-weight: 700;
+                            }
+
+                            Text {
+                                text: AppState.is-english
+                                    ? "Works everywhere across browsers, manga readers, and fullscreen apps."
+                                    : "Hoạt động ở mọi trình duyệt, trình đọc truyện và ứng dụng toàn màn hình.";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                wrap: word-wrap;
+                            }
+
+                            HotkeyGuideRow {
+                                shortcut: AppState.hotkey-square-to-search;
+                                title: AppState.is-english ? "Square to Search" : "Quét vùng màn hình";
+                                description: AppState.is-english
+                                    ? "Visual search, copy OCR text, quick translate, or Ask AI."
+                                    : "Tìm ảnh tương tự, chép chữ OCR, dịch nhanh hoặc Hỏi AI.";
+                            }
+
+                            HotkeyGuideRow {
+                                shortcut: AppState.hotkey-toggle-live;
+                                title: "Live Translate";
+                                description: AppState.is-english
+                                    ? "Select a comic reading region and start or stop continuous translation."
+                                    : "Chọn vùng đọc truyện và bật hoặc tắt dịch liên tục theo cuộn trang.";
+                            }
+
+                            HotkeyGuideRow {
+                                shortcut: AppState.hotkey-toggle-visibility;
+                                title: AppState.is-english ? "Show / Hide Live Overlay" : "Ẩn / hiện lớp phủ Live";
+                                description: AppState.is-english
+                                    ? "Quickly toggle the live translation layer without stopping the session."
+                                    : "Ẩn hoặc hiện nhanh lớp chữ dịch mà không dừng phiên Live.";
+                            }
+                        }
+                    }
+
+                    // Startup & Tray preferences card
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: Theme.space-4;
+                            spacing: Theme.space-3;
+
+                            HorizontalLayout {
+                                spacing: Theme.space-4;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Launch at system startup"
+                                            : "Khởi động cùng hệ thống";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Automatically launch quietly in the background when you sign in."
+                                            : "Chạy nền gọn nhẹ ở System Tray khi đăng nhập máy tính.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Switch {
+                                    checked <=> AppState.autostart-enabled;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border-subtle;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-4;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Start minimized to system tray"
+                                            : "Thu nhỏ về khay hệ thống";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Keep the main window hidden in the tray on normal launches."
+                                            : "Giữ cửa sổ chính ẩn dưới khay hệ thống khi mở bình thường.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Switch {
+                                    checked <=> AppState.start-minimized-to-tray;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom wizard navigation & completion bar
+        Rectangle {
+            height: 60px;
+            background: Theme.bg-surface;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                padding-left: Theme.space-5;
+                padding-right: Theme.space-5;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: Theme.space-2;
+
+                if root.current-step > 0 : Button {
+                    text: AppState.is-english ? "← Back" : "← Quay lại";
+                    height: 36px;
+                    clicked => { AppState.onboarding-step = root.current-step - 1; }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                if root.current-step < 2 : Button {
+                    text: AppState.is-english ? "Continue →" : "Tiếp tục →";
+                    primary: true;
+                    height: 36px;
+                    clicked => { AppState.onboarding-step = root.current-step + 1; }
+                }
+
+                if root.current-step == 2 : HorizontalLayout {
+                    spacing: Theme.space-2;
+
+                    Button {
+                        text: AppState.is-english ? "Finish & Open Home" : "Hoàn tất & Vào Trang chủ";
+                        height: 36px;
+                        clicked => { AppActions.complete-onboarding(false); }
+                    }
+
+                    Button {
+                        text: AppState.is-english ? "Finish & Capture Now" : "Hoàn tất & Quét thử ngay";
+                        primary: true;
+                        height: 36px;
+                        clicked => { AppActions.complete-onboarding(true); }
+                    }
+                }
+            }
+        }
+    }
+}

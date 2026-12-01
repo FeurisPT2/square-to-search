@@ -2,7 +2,7 @@ import { Button } from "std-widgets.slint";
 import { AppActions, AppState, Theme } from "globals.slint";
 
 export component FirstRunOcrWindow inherits Window {
-    title: "Square to Search — Tải gói OCR khởi đầu";
+    title: AppState.is-english ? "Square to Search — Starter OCR Setup" : "Square to Search — Tải gói OCR khởi đầu";
     background: Theme.bg-window;
     preferred-width: 460px;
     preferred-height: 280px;
@@ -42,7 +42,9 @@ export component FirstRunOcrWindow inherits Window {
                 horizontal-stretch: 1;
 
                 Text {
-                    text: "Tải gói nhận diện chữ (OCR) khởi đầu";
+                    text: AppState.is-english
+                        ? "Download starter OCR pack"
+                        : "Tải gói nhận diện chữ (OCR) khởi đầu";
                     color: Theme.text-primary;
                     font-size: Theme.font-subtitle;
                     font-weight: 700;
@@ -50,7 +52,9 @@ export component FirstRunOcrWindow inherits Window {
                 }
 
                 Text {
-                    text: "Cài đặt 1 lần · Chạy cục bộ không cần API key";
+                    text: AppState.is-english
+                        ? "One-time setup · Runs locally without an API key"
+                        : "Cài đặt 1 lần · Chạy cục bộ không cần API key";
                     color: Theme.text-muted;
                     font-size: Theme.font-xs;
                     overflow: elide;
@@ -106,7 +110,9 @@ export component FirstRunOcrWindow inherits Window {
                 }
 
                 Text {
-                    text: "Nhận diện Tiếng Trung, Nhật, Anh nhanh trên CPU/DirectML. Kiểm tra toàn vẹn SHA-256 tự động. Tính năng Tìm ảnh vẫn dùng ngay mà không cần tải.";
+                    text: AppState.is-english
+                        ? "Fast Chinese, Japanese, and English recognition on CPU/DirectML with automatic SHA-256 verification. Visual Search works right away without downloading."
+                        : "Nhận diện Tiếng Trung, Nhật, Anh nhanh trên CPU/DirectML. Kiểm tra toàn vẹn SHA-256 tự động. Tính năng Tìm ảnh vẫn dùng ngay mà không cần tải.";
                     color: Theme.text-secondary;
                     font-size: Theme.font-xs;
                     wrap: word-wrap;
@@ -169,13 +175,15 @@ export component FirstRunOcrWindow inherits Window {
             alignment: end;
 
             Button {
-                text: "Để sau";
+                text: AppState.is-english ? "Later" : "Để sau";
                 enabled: !AppState.starter-downloading;
                 clicked => { AppActions.dismiss-first-run(); }
             }
 
             Button {
-                text: AppState.starter-downloading ? "Đang tải..." : "Tải ngay";
+                text: AppState.starter-downloading
+                    ? (AppState.is-english ? "Downloading..." : "Đang tải...")
+                    : (AppState.is-english ? "Download now" : "Tải ngay");
                 primary: true;
                 enabled: !AppState.starter-downloading;
                 clicked => { AppActions.start-starter-download(); }

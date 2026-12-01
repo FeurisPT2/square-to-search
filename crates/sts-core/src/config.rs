@@ -10,14 +10,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
 use crate::types::{
-    ExecutionDevice, LiveDisplayMode, OcrLanguagePack, OcrModelTier, ReadingDirection, UiLanguage,
-    VisualSearchEngine,
+    ExecutionDevice, LiveBackdropMode, LiveDisplayMode, LiveOcrMode, OcrLanguagePack, OcrModelTier,
+    ReadingDirection, UiLanguage, VisualSearchEngine,
 };
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Service identifier used when storing BYOK API keys in the OS keyring.
 pub const KEYRING_SERVICE_NAME: &str = "square-to-search";
+
+/// Default longest-edge OCR downscaling cap (pixels).
+pub const DEFAULT_MAX_OCR_DIM: u32 = 1280;
+
+/// Minimum allowed longest-edge OCR downscaling cap (pixels).
+pub const MIN_MAX_OCR_DIM: u32 = 640;
+
+/// Maximum allowed longest-edge OCR downscaling cap (pixels).
+pub const MAX_MAX_OCR_DIM: u32 = 2560;
+
+/// Sanitizes `max_ocr_dim` into `640..=2560`, mapping `0` to the default `1280`.
+#[must_use]
+pub const fn sanitize_max_ocr_dim(val: u32) -> u32 {
+    if val == 0 {
+        DEFAULT_MAX_OCR_DIM
+    } else if val < MIN_MAX_OCR_DIM {
+        MIN_MAX_OCR_DIM
+    } else if val > MAX_MAX_OCR_DIM {
+        MAX_MAX_OCR_DIM
+    } else {
+        val
+    }
+}
 
 /// Logical BYOK API key slots persisted exclusively in the OS keyring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,7 +124,9 @@ fn temp_path_for(path: &Path) -> PathBuf {
 #[serde(default)]
 pub struct AppConfig {
     pub ui_language: UiLanguage,
+    pub onboarding_completed: bool,
     pub autostart: bool,
+    pub start_minimized_to_tray: bool,
     pub hotkeys: HotkeyConfig,
     pub live: LiveTranslateConfig,
     pub ocr: OcrConfig,
@@ -113,7 +138,9 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             ui_language: UiLanguage::Vietnamese,
+            onboarding_completed: false,
             autostart: false,
+            start_minimized_to_tray: false,
             hotkeys: HotkeyConfig::default(),
             live: LiveTranslateConfig::default(),
             ocr: OcrConfig::default(),
@@ -142,11 +169,36 @@ impl Default for HotkeyConfig {
     }
 }
 
+const fn default_auto_match_font() -> bool {
+    true
+}
+
+const fn default_max_ocr_dim() -> u32 {
+    DEFAULT_MAX_OCR_DIM
+}
+
+fn deserialize_max_ocr_dim<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = u32::deserialize(deserializer)?;
+    Ok(sanitize_max_ocr_dim(raw))
+}
+
 /// Live Translate settings for continuous comic/manga reading.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LiveTranslateConfig {
     pub display_mode: LiveDisplayMode,
+    pub backdrop_mode: LiveBackdropMode,
+    #[serde(default = "default_auto_match_font")]
+    pub auto_match_font: bool,
+    pub ocr_mode: LiveOcrMode,
+    #[serde(
+        default = "default_max_ocr_dim",
+        deserialize_with = "deserialize_max_ocr_dim"
+    )]
+    pub max_ocr_dim: u32,
     pub source_lang: String,
     pub target_lang: String,
     pub reading_direction: ReadingDirection,
@@ -159,6 +211,10 @@ impl Default for LiveTranslateConfig {
     fn default() -> Self {
         Self {
             display_mode: LiveDisplayMode::InPlace,
+            backdrop_mode: LiveBackdropMode::Erase,
+            auto_match_font: default_auto_match_font(),
+            ocr_mode: LiveOcrMode::LocalOcr,
+            max_ocr_dim: default_max_ocr_dim(),
             source_lang: "auto".to_owned(),
             target_lang: "vi".to_owned(),
             reading_direction: ReadingDirection::Auto,
@@ -675,6 +731,36 @@ mod tests {
         assert_eq!(loaded.translate.ai_provider, None);
         assert_eq!(loaded.translate.ollama_base_url, "http://localhost:11434");
         assert_eq!(loaded.translate.custom_prompt, "");
+        Ok(())
+    }
+
+    #[test]
+    fn backfills_new_onboarding_and_live_upgrade_fields_and_clamps_max_ocr_dim() -> TestResult {
+        for (raw_dim, expected_dim) in [(100_u32, 640_u32), (0, 1280), (99999, 2560)] {
+            let dir = TempDir::new()?;
+            let path = dir.path().join("config.toml");
+            fs::write(&path, format!("[live]\nmax_ocr_dim = {raw_dim}\n"))?;
+
+            let store = ConfigStore::new(path);
+            let outcome = store.load_or_default()?;
+            let ConfigLoadOutcome::Loaded(loaded) = outcome else {
+                return Err(format!("expected Loaded outcome, got {outcome:?}").into());
+            };
+
+            assert!(!loaded.onboarding_completed);
+            assert!(!loaded.start_minimized_to_tray);
+            assert_eq!(loaded.live.backdrop_mode, LiveBackdropMode::Erase);
+            assert!(loaded.live.auto_match_font);
+            assert_eq!(loaded.live.ocr_mode, LiveOcrMode::LocalOcr);
+            assert_eq!(loaded.live.max_ocr_dim, expected_dim);
+        }
+
+        assert_eq!(sanitize_max_ocr_dim(0), 1280);
+        assert_eq!(sanitize_max_ocr_dim(100), 640);
+        assert_eq!(sanitize_max_ocr_dim(640), 640);
+        assert_eq!(sanitize_max_ocr_dim(1280), 1280);
+        assert_eq!(sanitize_max_ocr_dim(2560), 2560);
+        assert_eq!(sanitize_max_ocr_dim(99999), 2560);
         Ok(())
     }
 }

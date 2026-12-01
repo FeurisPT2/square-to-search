@@ -134,6 +134,7 @@ component ResizeHandle inherits TouchArea {
 export component SnipOverlayWindow inherits Window {
     title: "Square to Search";
     no-frame: true;
+    always-on-top: true;
     background: #00000000;
     preferred-width: 960px;
     preferred-height: 540px;
@@ -142,6 +143,16 @@ export component SnipOverlayWindow inherits Window {
     private property <bool> is-dragging: false;
     private property <length> drag-anchor-x: 0px;
     private property <length> drag-anchor-y: 0px;
+
+    private property <string> ai-preset-explain-prompt: AppState.is-english
+        ? "Briefly explain the content and context in this image region."
+        : "Giải thích ngắn gọn nội dung và ngữ cảnh trong vùng ảnh này.";
+    private property <string> ai-preset-summary-prompt: AppState.is-english
+        ? "Summarize the key points in this image region in English."
+        : "Tóm tắt các ý chính trong vùng ảnh này bằng tiếng Việt.";
+    private property <string> ai-preset-translate-prompt: AppState.is-english
+        ? "Naturally translate all dialogue or text in this image region into English."
+        : "Dịch tự nhiên toàn bộ lời thoại hoặc văn bản trong vùng ảnh sang tiếng Việt.";
 
     private property <length> min-sel: 16px;
     private property <length> sx: AppState.selection-x.clamp(0px, max(0px, root.width - root.min-sel));
@@ -211,21 +222,27 @@ export component SnipOverlayWindow inherits Window {
                     alignment: start;
 
                     Text {
-                        text: "Square to Search — Freeze-Frame Preview";
+                        text: AppState.is-english
+                            ? "Square to Search — Freeze-Frame Preview"
+                            : "Square to Search — Xem trước khung đóng băng";
                         color: #0f172a;
                         font-size: 16px;
                         font-weight: 700;
                     }
 
                     Text {
-                        text: "Drag any square on your screen to search visually, copy text, or translate instantly.";
+                        text: AppState.is-english
+                            ? "Drag any square on your screen to search visually, copy text, or translate instantly."
+                            : "Kéo một khung vuông bất kỳ trên màn hình để tìm ảnh, sao chép chữ hoặc dịch ngay lập tức.";
                         color: #334155;
                         font-size: 13.5px;
                         wrap: word-wrap;
                     }
 
                     Text {
-                        text: "Nội dung bên ngoài khung chọn được phủ tối để vùng chọn nổi bật rõ ràng.";
+                        text: AppState.is-english
+                            ? "Area outside the selection is dimmed for clarity."
+                            : "Nội dung bên ngoài khung chọn được phủ tối để vùng chọn nổi bật rõ ràng.";
                         color: #64748b;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -365,7 +382,7 @@ export component SnipOverlayWindow inherits Window {
                 }
 
                 if !AppState.live-selecting-region : Text {
-                    text: "Esc để hủy";
+                    text: AppState.is-english ? "Esc to cancel" : "Esc để hủy";
                     color: Theme.hud-text-muted;
                     font-size: Theme.font-xs;
                     vertical-alignment: center;
@@ -514,7 +531,9 @@ export component SnipOverlayWindow inherits Window {
                 padding-bottom: 8px;
 
                 Text {
-                    text: "Kéo chuột để chọn vùng trên màn hình · Nhấn Esc hoặc chuột phải để hủy";
+                    text: AppState.is-english
+                        ? "Drag to select a screen region · Press Esc or right-click to cancel"
+                        : "Kéo chuột để chọn vùng trên màn hình · Nhấn Esc hoặc chuột phải để hủy";
                     color: Theme.hud-text;
                     font-size: Theme.font-sm;
                     font-weight: 500;
@@ -556,7 +575,9 @@ export component SnipOverlayWindow inherits Window {
                 }
 
                 Text {
-                    text: "Kéo chọn vùng đọc truyện cho Live Translate · Nhấn Esc để hủy";
+                    text: AppState.is-english
+                        ? "Drag to select the reading region for Live Translate · Press Esc to cancel"
+                        : "Kéo chọn vùng đọc truyện cho Live Translate · Nhấn Esc để hủy";
                     color: Theme.hud-text;
                     font-size: Theme.font-sm;
                     font-weight: 500;
@@ -591,13 +612,13 @@ export component SnipOverlayWindow inherits Window {
                 spacing: 6px;
 
                 HudActionButton {
-                    label: "Bắt đầu Live Translate";
+                    label: AppState.is-english ? "Start Live Translate" : "Bắt đầu Live Translate";
                     primary: true;
                     clicked => { AppActions.live-confirm-region(root.sx, root.sy, root.sw, root.sh); }
                 }
 
                 HudActionButton {
-                    label: "Hủy";
+                    label: AppState.is-english ? "Cancel" : "Hủy";
                     clicked => { AppActions.cancel-overlay(); }
                 }
             }
@@ -628,25 +649,25 @@ export component SnipOverlayWindow inherits Window {
                 spacing: 6px;
 
                 HudActionButton {
-                    label: "Tìm ảnh";
+                    label: AppState.is-english ? "Visual Search" : "Tìm ảnh";
                     primary: true;
                     clicked => { AppActions.action-visual-search(root.sx, root.sy, root.sw, root.sh); }
                 }
 
                 HudActionButton {
-                    label: "Copy chữ";
+                    label: AppState.is-english ? "Copy Text" : "Copy chữ";
                     active: AppState.card-mode == "ocr";
                     clicked => { AppActions.action-copy-ocr(root.sx, root.sy, root.sw, root.sh); }
                 }
 
                 HudActionButton {
-                    label: "Dịch nhanh";
+                    label: AppState.is-english ? "Quick Translate" : "Dịch nhanh";
                     active: AppState.card-mode == "translate";
                     clicked => { AppActions.action-quick-translate(root.sx, root.sy, root.sw, root.sh); }
                 }
 
                 HudActionButton {
-                    label: "Hỏi AI";
+                    label: AppState.is-english ? "Ask AI" : "Hỏi AI";
                     active: AppState.card-mode == "ai" || AppState.card-mode == "ai-unconfigured";
                     clicked => { AppActions.action-ask-ai(root.sx, root.sy, root.sw, root.sh); }
                 }
@@ -715,12 +736,19 @@ export component SnipOverlayWindow inherits Window {
                     alignment: space-between;
 
                     Text {
-                        text: AppState.card-mode == "ocr" ? "Trích xuất chữ (OCR)"
-                            : AppState.card-mode == "translate" ? "Dịch nhanh → Tiếng Việt"
-                            : AppState.card-mode == "ai" ? (AppState.ai-provider-label != "" ? "Hỏi AI · " + AppState.ai-provider-label : "Hỏi AI")
-                            : AppState.card-mode == "ai-unconfigured" ? "Hỏi AI"
-                            : AppState.card-mode == "loading" ? "Đang xử lý vùng chọn..."
-                            : "Không thể hoàn tất tác vụ";
+                        text: AppState.card-mode == "ocr"
+                            ? (AppState.is-english ? "Extracted Text (OCR)" : "Trích xuất chữ (OCR)")
+                            : AppState.card-mode == "translate"
+                            ? (AppState.is-english ? "Quick Translate" : "Dịch nhanh → Tiếng Việt")
+                            : AppState.card-mode == "ai"
+                            ? (AppState.ai-provider-label != ""
+                                ? (AppState.is-english ? "Ask AI · " : "Hỏi AI · ") + AppState.ai-provider-label
+                                : (AppState.is-english ? "Ask AI" : "Hỏi AI"))
+                            : AppState.card-mode == "ai-unconfigured"
+                            ? (AppState.is-english ? "Ask AI" : "Hỏi AI")
+                            : AppState.card-mode == "loading"
+                            ? (AppState.is-english ? "Processing selection..." : "Đang xử lý vùng chọn...")
+                            : (AppState.is-english ? "Action could not be completed" : "Không thể hoàn tất tác vụ");
                         color: Theme.hud-text;
                         font-size: Theme.font-body;
                         font-weight: 600;
@@ -762,7 +790,7 @@ export component SnipOverlayWindow inherits Window {
                     alignment: start;
 
                     Text {
-                        text: "Gói OCR:";
+                        text: AppState.is-english ? "OCR Pack:" : "Gói OCR:";
                         color: Theme.hud-text-muted;
                         font-size: Theme.font-xs;
                         vertical-alignment: center;
@@ -808,7 +836,9 @@ export component SnipOverlayWindow inherits Window {
                     }
 
                     Text {
-                        text: "Đang nhận diện văn bản cục bộ (PP-OCRv5) và xử lý kết quả...";
+                        text: AppState.is-english
+                            ? "Recognizing text locally (PP-OCRv5) and preparing result..."
+                            : "Đang nhận diện văn bản cục bộ (PP-OCRv5) và xử lý kết quả...";
                         color: Theme.hud-text-secondary;
                         font-size: Theme.font-sm;
                         wrap: word-wrap;
@@ -827,7 +857,11 @@ export component SnipOverlayWindow inherits Window {
                         spacing: Theme.space-2;
 
                         Text {
-                            text: AppState.card-error-text != "" ? AppState.card-error-text : "Đã xảy ra lỗi khi xử lý vùng chọn. Vui lòng thử lại hoặc đổi nhà cung cấp trong Settings.";
+                            text: AppState.card-error-text != ""
+                                ? AppState.card-error-text
+                                : (AppState.is-english
+                                    ? "An error occurred while processing the selection. Please try again or switch providers in Settings."
+                                    : "Đã xảy ra lỗi khi xử lý vùng chọn. Vui lòng thử lại hoặc đổi nhà cung cấp trong Settings.");
                             color: #fecaca;
                             font-size: Theme.font-sm;
                             wrap: word-wrap;
@@ -837,8 +871,8 @@ export component SnipOverlayWindow inherits Window {
                             alignment: end;
 
                             HudActionButton {
-                                label: "Mở Settings → Dịch & AI";
-                                clicked => { AppActions.open-settings-tab(3); }
+                                label: AppState.is-english ? "Open Settings → Translate & AI" : "Mở Settings → Dịch & AI";
+                                clicked => { AppActions.open-settings-tab(4); }
                             }
                         }
                     }
@@ -871,12 +905,12 @@ export component SnipOverlayWindow inherits Window {
                             spacing: 6px;
 
                             HudActionButton {
-                                label: "Tìm trên Google";
+                                label: AppState.is-english ? "Search Google" : "Tìm trên Google";
                                 clicked => { AppActions.search-text-google(AppState.ocr-text); }
                             }
 
                             HudActionButton {
-                                label: "Copy tất cả";
+                                label: AppState.is-english ? "Copy all" : "Copy tất cả";
                                 primary: true;
                                 clicked => { AppActions.copy-result-text(AppState.ocr-text); }
                             }
@@ -884,12 +918,12 @@ export component SnipOverlayWindow inherits Window {
                     }
                 }
 
-                // Quick Translate result body (source OCR + Vietnamese translation)
+                // Quick Translate result body (source OCR + translated text)
                 if AppState.card-mode == "translate" : VerticalLayout {
                     spacing: 6px;
 
                     Text {
-                        text: "Bản dịch (Tiếng Việt)";
+                        text: AppState.is-english ? "Translation" : "Bản dịch (Tiếng Việt)";
                         color: #93c5fd;
                         font-size: Theme.font-xs;
                         font-weight: 600;
@@ -902,7 +936,7 @@ export component SnipOverlayWindow inherits Window {
                     }
 
                     Text {
-                        text: "Văn bản gốc (OCR)";
+                        text: AppState.is-english ? "Source Text (OCR)" : "Văn bản gốc (OCR)";
                         color: Theme.hud-text-muted;
                         font-size: Theme.font-xs;
                         font-weight: 600;
@@ -931,12 +965,12 @@ export component SnipOverlayWindow inherits Window {
                             spacing: 6px;
 
                             HudActionButton {
-                                label: "Tìm trên Google";
+                                label: AppState.is-english ? "Search Google" : "Tìm trên Google";
                                 clicked => { AppActions.search-text-google(AppState.ocr-text); }
                             }
 
                             HudActionButton {
-                                label: "Copy tất cả";
+                                label: AppState.is-english ? "Copy all" : "Copy tất cả";
                                 primary: true;
                                 clicked => { AppActions.copy-result-text(AppState.translated-text); }
                             }
@@ -954,35 +988,35 @@ export component SnipOverlayWindow inherits Window {
                         alignment: start;
 
                         Text {
-                            text: "Gợi ý:";
+                            text: AppState.is-english ? "Presets:" : "Gợi ý:";
                             color: Theme.hud-text-muted;
                             font-size: Theme.font-xs;
                             vertical-alignment: center;
                         }
 
                         OcrPackChip {
-                            label: "Giải thích";
-                            selected: AppState.ai-prompt == "Giải thích ngắn gọn nội dung và ngữ cảnh trong vùng ảnh này.";
+                            label: AppState.is-english ? "Explain" : "Giải thích";
+                            selected: AppState.ai-prompt == root.ai-preset-explain-prompt;
                             clicked => {
-                                AppState.ai-prompt = "Giải thích ngắn gọn nội dung và ngữ cảnh trong vùng ảnh này.";
+                                AppState.ai-prompt = root.ai-preset-explain-prompt;
                                 AppActions.submit-ask-ai(AppState.ai-prompt);
                             }
                         }
 
                         OcrPackChip {
-                            label: "Tóm tắt";
-                            selected: AppState.ai-prompt == "Tóm tắt các ý chính trong vùng ảnh này bằng tiếng Việt.";
+                            label: AppState.is-english ? "Summarize" : "Tóm tắt";
+                            selected: AppState.ai-prompt == root.ai-preset-summary-prompt;
                             clicked => {
-                                AppState.ai-prompt = "Tóm tắt các ý chính trong vùng ảnh này bằng tiếng Việt.";
+                                AppState.ai-prompt = root.ai-preset-summary-prompt;
                                 AppActions.submit-ask-ai(AppState.ai-prompt);
                             }
                         }
 
                         OcrPackChip {
-                            label: "Dịch tự nhiên";
-                            selected: AppState.ai-prompt == "Dịch tự nhiên toàn bộ lời thoại hoặc văn bản trong vùng ảnh sang tiếng Việt.";
+                            label: AppState.is-english ? "Natural Translate" : "Dịch tự nhiên";
+                            selected: AppState.ai-prompt == root.ai-preset-translate-prompt;
                             clicked => {
-                                AppState.ai-prompt = "Dịch tự nhiên toàn bộ lời thoại hoặc văn bản trong vùng ảnh sang tiếng Việt.";
+                                AppState.ai-prompt = root.ai-preset-translate-prompt;
                                 AppActions.submit-ask-ai(AppState.ai-prompt);
                             }
                         }
@@ -994,7 +1028,9 @@ export component SnipOverlayWindow inherits Window {
 
                         LineEdit {
                             text <=> AppState.ai-prompt;
-                            placeholder-text: "Nhập câu hỏi về vùng ảnh này...";
+                            placeholder-text: AppState.is-english
+                                ? "Ask a question about this image region..."
+                                : "Nhập câu hỏi về vùng ảnh này...";
                             horizontal-stretch: 1;
                             accepted => {
                                 if (!AppState.ai-streaming && self.text != "") {
@@ -1004,14 +1040,14 @@ export component SnipOverlayWindow inherits Window {
                         }
 
                         if !AppState.ai-streaming : HudActionButton {
-                            label: "Gửi";
+                            label: AppState.is-english ? "Send" : "Gửi";
                             primary: true;
                             enabled: AppState.ai-prompt != "";
                             clicked => { AppActions.submit-ask-ai(AppState.ai-prompt); }
                         }
 
                         if AppState.ai-streaming : HudActionButton {
-                            label: "Dừng";
+                            label: AppState.is-english ? "Stop" : "Dừng";
                             danger: true;
                             clicked => { AppActions.stop-ask-ai(); }
                         }
@@ -1029,7 +1065,11 @@ export component SnipOverlayWindow inherits Window {
                         text <=> AppState.ai-answer;
                         read-only: true;
                         wrap: word-wrap;
-                        placeholder-text: AppState.ai-streaming ? "Đang nhận phản hồi từ AI..." : "Chọn gợi ý nhanh hoặc nhập câu hỏi về vùng ảnh này.";
+                        placeholder-text: AppState.ai-streaming
+                            ? (AppState.is-english ? "Receiving AI response..." : "Đang nhận phản hồi từ AI...")
+                            : (AppState.is-english
+                                ? "Pick a preset or enter a question about this image region."
+                                : "Chọn gợi ý nhanh hoặc nhập câu hỏi về vùng ảnh này.");
                     }
 
                     HorizontalLayout {
@@ -1037,8 +1077,13 @@ export component SnipOverlayWindow inherits Window {
                         alignment: space-between;
 
                         Text {
-                            text: AppState.ai-streaming ? "Đang stream phản hồi..."
-                                : (AppState.card-status-text != "" ? AppState.card-status-text : (AppState.ai-provider-label != "" ? AppState.ai-provider-label : "Sẵn sàng"));
+                            text: AppState.ai-streaming
+                                ? (AppState.is-english ? "Streaming response..." : "Đang stream phản hồi...")
+                                : (AppState.card-status-text != ""
+                                    ? AppState.card-status-text
+                                    : (AppState.ai-provider-label != ""
+                                        ? AppState.ai-provider-label
+                                        : (AppState.is-english ? "Ready" : "Sẵn sàng")));
                             color: AppState.ai-streaming ? Theme.hud-active-text : Theme.hud-text-muted;
                             font-size: Theme.font-xs;
                             vertical-alignment: center;
@@ -1047,7 +1092,7 @@ export component SnipOverlayWindow inherits Window {
                         }
 
                         HudActionButton {
-                            label: "Copy câu trả lời";
+                            label: AppState.is-english ? "Copy answer" : "Copy câu trả lời";
                             primary: true;
                             enabled: AppState.ai-answer != "";
                             clicked => { AppActions.copy-result-text(AppState.ai-answer); }
@@ -1070,14 +1115,16 @@ export component SnipOverlayWindow inherits Window {
                             spacing: 6px;
 
                             Text {
-                                text: "Chưa cấu hình nhà cung cấp AI";
+                                text: AppState.is-english ? "AI provider not configured" : "Chưa cấu hình nhà cung cấp AI";
                                 color: Theme.hud-text;
                                 font-size: Theme.font-sm;
                                 font-weight: 600;
                             }
 
                             Text {
-                                text: "Tính năng Hỏi AI hỗ trợ Gemini, OpenAI-compatible (BYOK) hoặc Ollama chạy cục bộ. Mở phần Cài đặt để chọn và cấu hình nhà cung cấp AI của bạn.";
+                                text: AppState.is-english
+                                    ? "Ask AI supports Gemini, OpenAI-compatible (BYOK), or local Ollama. Open Settings to select and configure your AI provider."
+                                    : "Tính năng Hỏi AI hỗ trợ Gemini, OpenAI-compatible (BYOK) hoặc Ollama chạy cục bộ. Mở phần Cài đặt để chọn và cấu hình nhà cung cấp AI của bạn.";
                                 color: Theme.hud-text-secondary;
                                 font-size: Theme.font-sm;
                                 wrap: word-wrap;
@@ -1090,14 +1137,14 @@ export component SnipOverlayWindow inherits Window {
                         spacing: Theme.space-2;
 
                         HudActionButton {
-                            label: "Đóng";
+                            label: AppState.is-english ? "Close" : "Đóng";
                             clicked => { AppState.card-mode = "none"; }
                         }
 
                         HudActionButton {
-                            label: "Mở Settings → Dịch & AI";
+                            label: AppState.is-english ? "Open Settings → Translate & AI" : "Mở Settings → Dịch & AI";
                             primary: true;
-                            clicked => { AppActions.open-settings-tab(3); }
+                            clicked => { AppActions.open-settings-tab(4); }
                         }
                     }
                 }

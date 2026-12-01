@@ -6,15 +6,20 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::Duration;
 
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use sts_core::cache::TranslationCache;
 use sts_core::config::{
-    AppConfig, ConfigLoadOutcome, ConfigStore, SecretSlot, TranslateConfig, VisualSearchConfig,
+    AppConfig, ConfigLoadOutcome, ConfigStore, HotkeyConfig, SecretSlot, TranslateConfig,
+    VisualSearchConfig,
 };
 use sts_core::geometry::{LogicalRect, MonitorGeometry, PhysicalRect, logical_to_physical_crop};
-use sts_core::types::{CaptureFrame, LiveDisplayMode, OcrLanguagePack, OcrLine, OcrModelTier};
+use sts_core::types::{
+    CaptureFrame, LiveBackdropMode, LiveDisplayMode, LiveOcrMode, OcrLanguagePack, OcrLine,
+    OcrModelTier, UiLanguage,
+};
 use sts_ocr::OcrError;
 use sts_ocr::downloader::{DownloadProgress, ModelDownloader};
 use sts_ocr::engine::OcrEngine;
@@ -48,6 +53,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Thread-safe progress callback invoked during model pack downloads.
 pub type ProgressCallback = Arc<dyn Fn(DownloadProgress) + Send + Sync>;
+
+/// Optional callback hook synchronizing OS login autostart (`--minimized`) outside headless tests.
+pub type AutostartSyncer = Arc<dyn Fn(bool) -> Result<(), PlatformError> + Send + Sync>;
 
 /// Object-safe wrapper around [`VisualSearchService`] allowing deterministic in-memory fakes in
 /// integration tests without external network dependencies.
@@ -190,9 +198,14 @@ async fn clear_provider_secret(
 }
 
 /// Encodes an RGBA8 [`CaptureFrame`] into PNG bytes for multimodal Vision AI requests.
-pub fn encode_frame_as_png(frame: &CaptureFrame) -> Result<Vec<u8>, String> {
+pub fn encode_frame_as_png(frame: &CaptureFrame, lang: UiLanguage) -> Result<Vec<u8>, String> {
     if frame.width == 0 || frame.height == 0 || frame.rgba.len() != frame.expected_byte_len() {
-        return Err("Khung hình vùng chọn không hợp lệ để mã hóa PNG.".to_owned());
+        return Err(bi(
+            lang,
+            "Khung hình vùng chọn không hợp lệ để mã hóa PNG.",
+            "Selected region frame is invalid for PNG encoding.",
+        )
+        .to_owned());
     }
     let mut png_bytes = Vec::new();
     let encoder = PngEncoder::new(&mut png_bytes);
@@ -203,7 +216,16 @@ pub fn encode_frame_as_png(frame: &CaptureFrame) -> Result<Vec<u8>, String> {
             frame.height,
             ExtendedColorType::Rgba8,
         )
-        .map_err(|err| format!("Không thể mã hóa ảnh vùng chọn sang PNG: {err}"))?;
+        .map_err(|err| {
+            format!(
+                "{}: {err}",
+                bi(
+                    lang,
+                    "Không thể mã hóa ảnh vùng chọn sang PNG",
+                    "Failed to encode selected region image as PNG",
+                )
+            )
+        })?;
     Ok(png_bytes)
 }
 
@@ -300,8 +322,35 @@ pub enum AppCommand {
     StartStarterDownload,
     /// Dismiss the first-run starter OCR download modal without downloading.
     DismissFirstRun,
-    /// Open the 5-tab Settings window focused on the given tab index (`0..=4`).
+    /// Open the unified `MainWindow` focused on the given tab index (`0..=5`).
     OpenSettingsTab(i32),
+    /// Show and focus `MainWindow`, optionally switching to `tab` (`0..=5`).
+    ShowMainWindow(Option<i32>),
+    /// Hide `MainWindow` cleanly to the system tray.
+    HideMainWindow,
+    /// Complete or skip first-run Greeting onboarding and optionally start Square to Search.
+    CompleteOnboarding {
+        launch_snip: bool,
+        updated_config: AppConfig,
+    },
+    /// Apply a first-run onboarding profile preset (`"manga"` or `"web"`).
+    ApplyOnboardingProfile { profile: String },
+    /// Reopen the 3-step Greeting flow inside `MainWindow`.
+    ReopenOnboarding,
+    /// Hide `MainWindow`, wait for compositor unmap, and trigger Square to Search.
+    LaunchSquareToSearch,
+    /// Hide `MainWindow`, wait for compositor unmap, and start Live Translate region picker.
+    LaunchLiveTranslate,
+    /// Update quick Live Translate preferences from Home and sync active sessions.
+    UpdateLiveQuickPrefs {
+        backdrop_mode: LiveBackdropMode,
+        auto_match_font: bool,
+        ocr_mode: LiveOcrMode,
+    },
+    /// Cycle the active Live Translate backdrop mode (`Erase -> Blur -> SolidFill -> Erase`).
+    CycleLiveBackdropMode,
+    /// Toggle automatic comic font & SFX outline matching in Live Translate.
+    ToggleLiveAutoMatchFont,
     /// Persist updated application settings to `config.toml` and hot-reload providers.
     SaveSettings(AppConfig),
     /// Store or overwrite a BYOK API key exclusively in the OS keyring.
@@ -374,6 +423,35 @@ impl fmt::Debug for AppCommand {
             Self::StartStarterDownload => f.write_str("StartStarterDownload"),
             Self::DismissFirstRun => f.write_str("DismissFirstRun"),
             Self::OpenSettingsTab(tab) => f.debug_tuple("OpenSettingsTab").field(tab).finish(),
+            Self::ShowMainWindow(tab) => f.debug_tuple("ShowMainWindow").field(tab).finish(),
+            Self::HideMainWindow => f.write_str("HideMainWindow"),
+            Self::CompleteOnboarding {
+                launch_snip,
+                updated_config,
+            } => f
+                .debug_struct("CompleteOnboarding")
+                .field("launch_snip", launch_snip)
+                .field("updated_config", updated_config)
+                .finish(),
+            Self::ApplyOnboardingProfile { profile } => f
+                .debug_struct("ApplyOnboardingProfile")
+                .field("profile", profile)
+                .finish(),
+            Self::ReopenOnboarding => f.write_str("ReopenOnboarding"),
+            Self::LaunchSquareToSearch => f.write_str("LaunchSquareToSearch"),
+            Self::LaunchLiveTranslate => f.write_str("LaunchLiveTranslate"),
+            Self::UpdateLiveQuickPrefs {
+                backdrop_mode,
+                auto_match_font,
+                ocr_mode,
+            } => f
+                .debug_struct("UpdateLiveQuickPrefs")
+                .field("backdrop_mode", backdrop_mode)
+                .field("auto_match_font", auto_match_font)
+                .field("ocr_mode", ocr_mode)
+                .finish(),
+            Self::CycleLiveBackdropMode => f.write_str("CycleLiveBackdropMode"),
+            Self::ToggleLiveAutoMatchFont => f.write_str("ToggleLiveAutoMatchFont"),
             Self::SaveSettings(cfg) => f.debug_tuple("SaveSettings").field(cfg).finish(),
             Self::SaveApiKey { slot, .. } => f
                 .debug_struct("SaveApiKey")
@@ -471,7 +549,7 @@ pub enum UiEvent {
     StarterDownloadFailed { message: String },
     /// Close the first-run starter download modal.
     HideFirstRunOcrModal,
-    /// Open the 5-tab Settings window populated with current configuration, model statuses, and
+    /// Open the unified `MainWindow` populated with current configuration, model statuses, and
     /// masked keyring presence flags.
     ShowSettings {
         tab: i32,
@@ -482,6 +560,14 @@ pub enum UiEvent {
         has_openai_key: bool,
         has_deepl_key: bool,
     },
+    /// Show and focus `MainWindow` (either in Greeting onboarding mode or on `tab`).
+    ShowMainWindow { tab: Option<i32>, onboarding: bool },
+    /// Hide `MainWindow` cleanly to the system tray.
+    HideMainWindow,
+    /// Sync quick Live Translate preferences and onboarding profile across windows.
+    LiveQuickPrefsUpdated { config: Box<AppConfig> },
+    /// Update system tray menu labels and tooltip for `UiLanguage`.
+    UpdateTrayLanguage(UiLanguage),
     /// Confirm that settings were persisted to `config.toml`.
     SettingsSaved {
         config: Box<AppConfig>,
@@ -529,6 +615,8 @@ pub enum UiEvent {
     LiveRateLimited { message: String },
     /// Notify UI that the active Live Translate session stopped cleanly.
     LiveSessionStopped,
+    /// Reload OS global shortcuts after hotkey configuration changes.
+    ReloadHotkeys(HotkeyConfig),
     /// Show a non-blocking status toast message.
     ShowToast { message: String },
     /// Terminate the UI event loop.
@@ -551,6 +639,7 @@ pub struct AppServices {
     pub secrets: Arc<dyn SecretStore>,
     pub translation_cache: Arc<AsyncMutex<TranslationCache>>,
     pub provider_builder: Arc<dyn ProviderBuilder>,
+    pub autostart_syncer: Option<AutostartSyncer>,
 }
 
 struct SharedTranslator {
@@ -601,6 +690,10 @@ struct ActiveCapture {
 
 struct ActiveLiveSession {
     handle: LiveSessionHandle,
+    target: LiveTarget,
+    overlay_monitor: MonitorGeometry,
+    overlay_physical_rect: PhysicalRect,
+    target_fullscreen_override: Option<bool>,
     display_mode: LiveDisplayMode,
     can_inplace: bool,
     target_is_fullscreen: bool,
@@ -718,29 +811,29 @@ impl AppController {
     pub async fn handle_command(&mut self, cmd: AppCommand) -> bool {
         match cmd {
             AppCommand::TriggerSquareToSearch => {
-                self.active_ask_ai = None;
-                self.abort_in_flight_task().await;
-                self.pending_action = None;
-                self.pending_live_start = false;
-                self.live_selecting_region = false;
-                self.last_selection = None;
-                self.last_action_kind = None;
-                self.active_snip_pack = self.config.ocr.snip_pack;
+                tracing::info!("handling TriggerSquareToSearch command");
+                self.trigger_square_to_search().await;
+            }
 
-                match self.services.capturer.capture_active_monitor() {
-                    Ok((monitor, frame)) => {
-                        self.active_capture = Some(ActiveCapture {
-                            monitor: monitor.clone(),
-                            frame: frame.clone(),
-                        });
-                        let _ = self.ui_tx.send(UiEvent::ShowSnipOverlay { monitor, frame });
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "failed to capture active monitor");
-                        let _ = self.ui_tx.send(UiEvent::ShowToast {
-                            message: format!("Không thể chụp màn hình: {err}"),
-                        });
-                    }
+            AppCommand::LaunchSquareToSearch => {
+                tracing::info!("handling LaunchSquareToSearch command");
+                let _ = self.ui_tx.send(UiEvent::HideMainWindow);
+                tokio::time::sleep(Duration::from_millis(160)).await;
+                self.trigger_square_to_search().await;
+            }
+
+            AppCommand::LaunchLiveTranslate => {
+                tracing::info!("handling LaunchLiveTranslate command");
+                if self.live_session.is_some() {
+                    self.stop_live_session();
+                } else if self.live_selecting_region {
+                    self.live_selecting_region = false;
+                    self.active_capture = None;
+                    let _ = self.ui_tx.send(UiEvent::HideSnipOverlay);
+                } else {
+                    let _ = self.ui_tx.send(UiEvent::HideMainWindow);
+                    tokio::time::sleep(Duration::from_millis(160)).await;
+                    self.begin_live_region_picker().await;
                 }
             }
 
@@ -778,6 +871,7 @@ impl AppController {
                 let search_cfg = self.config.search.clone();
                 let ui_tx = self.ui_tx.clone();
 
+                let lang = self.config.ui_language;
                 let handle = tokio::spawn(async move {
                     let result = tokio::select! {
                         biased;
@@ -791,7 +885,12 @@ impl AppController {
                         Ok(outcome) => {
                             if let VisualSearchOutcome::FallbackClipboard { .. } = &outcome {
                                 let _ = ui_tx.send(UiEvent::ShowToast {
-                                    message: "Upload trực tiếp lỗi; đã copy ảnh vào Clipboard — nhấn Ctrl+V trên trang tìm ảnh.".to_owned(),
+                                    message: bi(
+                                        lang,
+                                        "Upload trực tiếp lỗi; đã copy ảnh vào Clipboard — nhấn Ctrl+V trên trang tìm ảnh.",
+                                        "Direct upload failed; copied image to Clipboard — press Ctrl+V on the search page.",
+                                    )
+                                    .to_owned(),
                                 });
                             }
                             let _ = ui_tx.send(UiEvent::VisualSearchDone(outcome));
@@ -840,10 +939,16 @@ impl AppController {
 
             AppCommand::SubmitAskAiPrompt(prompt) => {
                 self.ensure_providers_initialized().await;
+                let lang = self.config.ui_language;
                 let trimmed_prompt = prompt.trim().to_owned();
                 if trimmed_prompt.is_empty() {
                     let _ = self.ui_tx.send(UiEvent::AskAiStreamError {
-                        message: "Vui lòng nhập câu hỏi trước khi gửi tới AI.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Vui lòng nhập câu hỏi trước khi gửi tới AI.",
+                            "Please enter a question before sending to AI.",
+                        )
+                        .to_owned(),
                     });
                     return true;
                 }
@@ -855,7 +960,12 @@ impl AppController {
 
                 let Some(rect) = self.last_selection else {
                     let _ = self.ui_tx.send(UiEvent::AskAiStreamError {
-                        message: "Chưa có vùng chọn nào để gửi tới AI.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Chưa có vùng chọn nào để gửi tới AI.",
+                            "No selection region available to send to AI.",
+                        )
+                        .to_owned(),
                     });
                     return true;
                 };
@@ -868,7 +978,7 @@ impl AppController {
                     }
                 };
 
-                let png_bytes = match encode_frame_as_png(&cropped) {
+                let png_bytes = match encode_frame_as_png(&cropped, lang) {
                     Ok(bytes) => bytes,
                     Err(message) => {
                         let _ = self.ui_tx.send(UiEvent::AskAiStreamError { message });
@@ -1020,8 +1130,14 @@ impl AppController {
 
             AppCommand::CopyResultText(text) => match self.services.clipboard.set_text(&text) {
                 Ok(()) => {
+                    let lang = self.config.ui_language;
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: "Đã sao chép văn bản vào Clipboard.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Đã sao chép văn bản vào Clipboard.",
+                            "Copied text to Clipboard.",
+                        )
+                        .to_owned(),
                     });
                 }
                 Err(err) => {
@@ -1032,12 +1148,18 @@ impl AppController {
             },
 
             AppCommand::SearchTextGoogle(query) => {
+                let lang = self.config.ui_language;
                 let trimmed = query.trim();
                 match Url::parse_with_params("https://www.google.com/search", &[("q", trimmed)]) {
                     Ok(search_url) => match self.services.browser.open_url(search_url.as_str()) {
                         Ok(()) => {
                             let _ = self.ui_tx.send(UiEvent::ShowToast {
-                                message: "Đã mở tìm kiếm Google trên trình duyệt.".to_owned(),
+                                message: bi(
+                                    lang,
+                                    "Đã mở tìm kiếm Google trên trình duyệt.",
+                                    "Opened Google search in browser.",
+                                )
+                                .to_owned(),
                             });
                         }
                         Err(err) => {
@@ -1048,7 +1170,14 @@ impl AppController {
                     },
                     Err(err) => {
                         let _ = self.ui_tx.send(UiEvent::ShowCardError {
-                            message: format!("Không thể tạo URL tìm kiếm Google: {err}"),
+                            message: format!(
+                                "{}: {err}",
+                                bi(
+                                    lang,
+                                    "Không thể tạo URL tìm kiếm Google",
+                                    "Failed to build Google search URL",
+                                )
+                            ),
                         });
                     }
                 }
@@ -1072,18 +1201,21 @@ impl AppController {
                     (OcrLanguagePack::CjkEn, OcrModelTier::Mobile)
                 };
 
+                let lang = self.config.ui_language;
                 let Some(spec) = self.services.model_manifest.find(pack, tier).cloned() else {
                     let _ = self.ui_tx.send(UiEvent::StarterDownloadFailed {
-                        message: format!(
-                            "Không tìm thấy gói model {pack:?} ({tier:?}) trong manifest."
-                        ),
+                        message: missing_model_pack_message(lang, pack, tier),
                     });
                     return true;
                 };
 
                 let _ = self.ui_tx.send(UiEvent::StarterDownloadProgress {
                     progress: 0.0,
-                    status_text: format!("Đang tải {}...", spec.display_name),
+                    status_text: format!(
+                        "{} {}...",
+                        bi(lang, "Đang tải", "Downloading"),
+                        spec.display_name
+                    ),
                 });
 
                 let ui_tx = self.ui_tx.clone();
@@ -1096,7 +1228,8 @@ impl AppController {
                     let _ = ui_tx.send(UiEvent::StarterDownloadProgress {
                         progress,
                         status_text: format!(
-                            "Đang tải {} ({}/{})",
+                            "{} {} ({}/{})",
+                            bi(lang, "Đang tải", "Downloading"),
                             p.artifact,
                             p.artifact_index + 1,
                             p.artifact_count
@@ -1142,6 +1275,7 @@ impl AppController {
             }
 
             AppCommand::OpenSettingsTab(tab) => {
+                tracing::info!(tab, "handling OpenSettingsTab command");
                 if let Ok(secrets) = load_provider_secrets(&self.services.secrets).await {
                     self.secrets_snapshot = secrets;
                     self.secrets_loaded = true;
@@ -1154,7 +1288,7 @@ impl AppController {
                     .list_statuses(&self.services.model_manifest);
                 let show_wayland_notice = self.services.display_server.is_wayland();
                 let _ = self.ui_tx.send(UiEvent::ShowSettings {
-                    tab: tab.clamp(0, 4),
+                    tab: tab.clamp(0, 5),
                     config: Box::new(self.config.clone()),
                     model_statuses,
                     show_wayland_notice,
@@ -1164,65 +1298,164 @@ impl AppController {
                 });
             }
 
-            AppCommand::SaveSettings(updated) => match self.services.config_store.save(&updated) {
-                Ok(()) => {
-                    let translate_changed = self.config.translate != updated.translate;
-                    self.config = updated.clone();
-                    self.active_snip_pack = self.config.ocr.snip_pack;
-                    if translate_changed {
-                        self.services.translation_cache.lock().await.clear();
-                    }
-                    let fallback_notice = self.reload_providers(true).await;
+            AppCommand::ShowMainWindow(tab) => {
+                tracing::info!(?tab, "handling ShowMainWindow command");
+                let _ = self.ui_tx.send(UiEvent::ShowMainWindow {
+                    tab: tab.map(|t| t.clamp(0, 5)),
+                    onboarding: !self.config.onboarding_completed,
+                });
+            }
 
-                    let _ = self.ui_tx.send(UiEvent::SettingsSaved {
-                        config: Box::new(updated),
-                        status_text: "Đã lưu cài đặt vào config.toml.".to_owned(),
-                    });
-                    let statuses = self
-                        .services
-                        .model_store
-                        .list_statuses(&self.services.model_manifest);
-                    let _ = self.ui_tx.send(UiEvent::ModelPacksUpdated(statuses));
-                    if let Some(message) = fallback_notice {
-                        let _ = self.ui_tx.send(UiEvent::ShowToast { message });
+            AppCommand::HideMainWindow => {
+                let _ = self.ui_tx.send(UiEvent::HideMainWindow);
+            }
+
+            AppCommand::ApplyOnboardingProfile { profile } => {
+                let is_web = profile.trim().eq_ignore_ascii_case("web");
+                if is_web {
+                    self.config.live.backdrop_mode = LiveBackdropMode::Blur;
+                    self.config.live.auto_match_font = true;
+                    self.config.ocr.snip_pack = OcrLanguagePack::VietnameseLatin;
+                    self.config.ocr.live_pack = OcrLanguagePack::VietnameseLatin;
+                } else {
+                    self.config.live.backdrop_mode = LiveBackdropMode::Erase;
+                    self.config.live.auto_match_font = true;
+                    self.config.ocr.snip_pack = OcrLanguagePack::CjkEn;
+                    self.config.ocr.live_pack = OcrLanguagePack::CjkEn;
+                }
+                self.active_snip_pack = self.config.ocr.snip_pack;
+                let _ = self.ui_tx.send(UiEvent::LiveQuickPrefsUpdated {
+                    config: Box::new(self.config.clone()),
+                });
+            }
+
+            AppCommand::ReopenOnboarding => {
+                let _ = self.ui_tx.send(UiEvent::ShowMainWindow {
+                    tab: Some(0),
+                    onboarding: true,
+                });
+            }
+
+            AppCommand::CompleteOnboarding {
+                launch_snip,
+                mut updated_config,
+            } => {
+                updated_config.onboarding_completed = true;
+                if self.persist_updated_config(updated_config, false).await {
+                    if launch_snip {
+                        let _ = self.ui_tx.send(UiEvent::HideMainWindow);
+                        tokio::time::sleep(Duration::from_millis(160)).await;
+                        self.trigger_square_to_search().await;
+                    } else {
+                        let _ = self.ui_tx.send(UiEvent::ShowMainWindow {
+                            tab: Some(0),
+                            onboarding: false,
+                        });
                     }
                 }
-                Err(err) => {
+            }
+
+            AppCommand::UpdateLiveQuickPrefs {
+                backdrop_mode,
+                auto_match_font,
+                ocr_mode,
+            } => {
+                let ocr_mode_changed = self.config.live.ocr_mode != ocr_mode;
+                self.config.live.backdrop_mode = backdrop_mode;
+                self.config.live.auto_match_font = auto_match_font;
+                self.config.live.ocr_mode = ocr_mode;
+
+                if let Err(err) = self.services.config_store.save(&self.config) {
+                    let lang = self.config.ui_language;
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: format!("Lỗi lưu cài đặt: {err}"),
+                        message: format!(
+                            "{}: {err}",
+                            bi(lang, "Lỗi lưu cài đặt", "Failed to save settings")
+                        ),
                     });
                 }
-            },
+
+                let _ = self.ui_tx.send(UiEvent::LiveQuickPrefsUpdated {
+                    config: Box::new(self.config.clone()),
+                });
+
+                if self.live_session.is_some() {
+                    if ocr_mode_changed {
+                        self.ensure_providers_initialized().await;
+                        self.restart_active_live_session();
+                    } else if let Some(session) = &self.live_session {
+                        session
+                            .handle
+                            .update_render_prefs(backdrop_mode, auto_match_font);
+                    }
+                }
+            }
+
+            AppCommand::CycleLiveBackdropMode => {
+                let next_mode = match self.config.live.backdrop_mode {
+                    LiveBackdropMode::Erase => LiveBackdropMode::Blur,
+                    LiveBackdropMode::Blur => LiveBackdropMode::SolidFill,
+                    LiveBackdropMode::SolidFill => LiveBackdropMode::Erase,
+                };
+                self.apply_live_render_pref_change(next_mode, self.config.live.auto_match_font);
+            }
+
+            AppCommand::ToggleLiveAutoMatchFont => {
+                let next_auto = !self.config.live.auto_match_font;
+                self.apply_live_render_pref_change(self.config.live.backdrop_mode, next_auto);
+            }
+
+            AppCommand::SaveSettings(updated) => {
+                let _ = self.persist_updated_config(updated, true).await;
+            }
 
             AppCommand::SaveApiKey { slot, value } => {
+                let lang = self.config.ui_language;
                 match save_provider_secret(&self.services.secrets, slot, value).await {
                     Ok(()) => {
-                        self.finalize_keyring_mutation(format!(
-                            "Đã lưu {} API Key vào OS Keyring.",
-                            slot.display_name()
-                        ))
+                        self.finalize_keyring_mutation(match lang {
+                            UiLanguage::Vietnamese => {
+                                format!("Đã lưu {} API Key vào OS Keyring.", slot.display_name())
+                            }
+                            UiLanguage::English => {
+                                format!("Saved {} API Key to OS Keyring.", slot.display_name())
+                            }
+                        })
                         .await;
                     }
                     Err(err) => {
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
-                            message: format!("Lỗi lưu {} API Key: {err}", slot.display_name()),
+                            message: format!(
+                                "{} {} API Key: {err}",
+                                bi(lang, "Lỗi lưu", "Failed to save"),
+                                slot.display_name()
+                            ),
                         });
                     }
                 }
             }
 
             AppCommand::ClearApiKey(slot) => {
+                let lang = self.config.ui_language;
                 match clear_provider_secret(&self.services.secrets, slot).await {
                     Ok(()) => {
-                        self.finalize_keyring_mutation(format!(
-                            "Đã xóa {} API Key khỏi OS Keyring.",
-                            slot.display_name()
-                        ))
+                        self.finalize_keyring_mutation(match lang {
+                            UiLanguage::Vietnamese => {
+                                format!("Đã xóa {} API Key khỏi OS Keyring.", slot.display_name())
+                            }
+                            UiLanguage::English => {
+                                format!("Removed {} API Key from OS Keyring.", slot.display_name())
+                            }
+                        })
                         .await;
                     }
                     Err(err) => {
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
-                            message: format!("Lỗi xóa {} API Key: {err}", slot.display_name()),
+                            message: format!(
+                                "{} {} API Key: {err}",
+                                bi(lang, "Lỗi xóa", "Failed to clear"),
+                                slot.display_name()
+                            ),
                         });
                     }
                 }
@@ -1234,6 +1467,7 @@ impl AppController {
 
                 let ui_tx = self.ui_tx.clone();
                 let translate_cfg = self.config.translate.clone();
+                let lang = self.config.ui_language;
                 let secrets = self.secrets_snapshot.clone();
                 let provider_builder = Arc::clone(&self.services.provider_builder);
                 let active_translator = self.shared_translator.current();
@@ -1276,21 +1510,41 @@ impl AppController {
                                                 .unwrap_or("");
                                             UiEvent::ProviderTestFinished {
                                                 ok: true,
-                                                message: format!(
-                                                    "Kết nối Dịch Live thành công ({}) -> \"{}\"",
-                                                    resp.provider_name, preview
-                                                ),
+                                                message: match lang {
+                                                    UiLanguage::Vietnamese => format!(
+                                                        "Kết nối Dịch Live thành công ({}) -> \"{}\"",
+                                                        resp.provider_name, preview
+                                                    ),
+                                                    UiLanguage::English => format!(
+                                                        "Live Translate connection succeeded ({}) -> \"{}\"",
+                                                        resp.provider_name, preview
+                                                    ),
+                                                },
                                             }
                                         }
                                         Err(err) => UiEvent::ProviderTestFinished {
                                             ok: false,
-                                            message: format!("Kiểm tra Dịch Live thất bại: {err}"),
+                                            message: format!(
+                                                "{}: {err}",
+                                                bi(
+                                                    lang,
+                                                    "Kiểm tra Dịch Live thất bại",
+                                                    "Live Translate test failed",
+                                                )
+                                            ),
                                         },
                                     }
                                 }
                                 Err(err) => UiEvent::ProviderTestFinished {
                                     ok: false,
-                                    message: format!("Dịch Live chưa sẵn sàng: {err}"),
+                                    message: format!(
+                                        "{}: {err}",
+                                        bi(
+                                            lang,
+                                            "Dịch Live chưa sẵn sàng",
+                                            "Live Translate not ready",
+                                        )
+                                    ),
                                 },
                             }
                         }
@@ -1305,25 +1559,47 @@ impl AppController {
                                     match provider.ask(&req).await {
                                         Ok(resp) => UiEvent::ProviderTestFinished {
                                             ok: true,
-                                            message: format!(
-                                                "Kết nối Hỏi AI thành công ({}) -> \"{}\"",
-                                                resp.provider_name,
-                                                resp.answer.trim()
-                                            ),
+                                            message: match lang {
+                                                UiLanguage::Vietnamese => format!(
+                                                    "Kết nối Hỏi AI thành công ({}) -> \"{}\"",
+                                                    resp.provider_name,
+                                                    resp.answer.trim()
+                                                ),
+                                                UiLanguage::English => format!(
+                                                    "Ask AI connection succeeded ({}) -> \"{}\"",
+                                                    resp.provider_name,
+                                                    resp.answer.trim()
+                                                ),
+                                            },
                                         },
                                         Err(err) => UiEvent::ProviderTestFinished {
                                             ok: false,
-                                            message: format!("Kiểm tra Hỏi AI thất bại: {err}"),
+                                            message: format!(
+                                                "{}: {err}",
+                                                bi(
+                                                    lang,
+                                                    "Kiểm tra Hỏi AI thất bại",
+                                                    "Ask AI test failed",
+                                                )
+                                            ),
                                         },
                                     }
                                 }
                                 Ok(None) => UiEvent::ProviderTestFinished {
                                     ok: false,
-                                    message: "Chưa chọn nhà cung cấp Hỏi AI.".to_owned(),
+                                    message: bi(
+                                        lang,
+                                        "Chưa chọn nhà cung cấp Hỏi AI.",
+                                        "No Ask AI provider selected.",
+                                    )
+                                    .to_owned(),
                                 },
                                 Err(err) => UiEvent::ProviderTestFinished {
                                     ok: false,
-                                    message: format!("Hỏi AI chưa sẵn sàng: {err}"),
+                                    message: format!(
+                                        "{}: {err}",
+                                        bi(lang, "Hỏi AI chưa sẵn sàng", "Ask AI not ready")
+                                    ),
                                 },
                             }
                         }
@@ -1334,11 +1610,10 @@ impl AppController {
             }
 
             AppCommand::DownloadModelPack { pack, tier } => {
+                let lang = self.config.ui_language;
                 let Some(spec) = self.services.model_manifest.find(pack, tier).cloned() else {
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: format!(
-                            "Không tìm thấy gói model {pack:?} ({tier:?}) trong manifest."
-                        ),
+                        message: missing_model_pack_message(lang, pack, tier),
                     });
                     return true;
                 };
@@ -1355,7 +1630,8 @@ impl AppController {
                         tier,
                         progress,
                         status_text: format!(
-                            "Đang tải {} ({}/{})",
+                            "{} {} ({}/{})",
+                            bi(lang, "Đang tải", "Downloading"),
                             p.artifact,
                             p.artifact_index + 1,
                             p.artifact_count
@@ -1382,16 +1658,23 @@ impl AppController {
                             pack,
                             tier,
                             progress: 0.0,
-                            status_text: format!("Lỗi tải gói: {err}"),
+                            status_text: format!(
+                                "{}: {err}",
+                                bi(lang, "Lỗi tải gói", "Download failed")
+                            ),
                         });
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
-                            message: format!("Lỗi tải gói model: {err}"),
+                            message: format!(
+                                "{}: {err}",
+                                bi(lang, "Lỗi tải gói model", "Model pack download error")
+                            ),
                         });
                     }
                 }
             }
 
             AppCommand::DeleteModelPack { pack, tier } => {
+                let lang = self.config.ui_language;
                 match self.services.model_store.delete_pack(pack, tier) {
                     Ok(()) => {
                         let statuses = self
@@ -1402,13 +1685,17 @@ impl AppController {
                     }
                     Err(err) => {
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
-                            message: format!("Lỗi xóa gói model: {err}"),
+                            message: format!(
+                                "{}: {err}",
+                                bi(lang, "Lỗi xóa gói model", "Failed to remove model pack")
+                            ),
                         });
                     }
                 }
             }
 
             AppCommand::ImportOfflineModel { pack, tier, dir } => {
+                let lang = self.config.ui_language;
                 match self
                     .services
                     .model_store
@@ -1423,13 +1710,25 @@ impl AppController {
                     }
                     Err(err) => {
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
-                            message: format!("Lỗi nhập model offline: {err}"),
+                            message: format!(
+                                "{}: {err}",
+                                bi(
+                                    lang,
+                                    "Lỗi nhập model offline",
+                                    "Failed to import offline model",
+                                )
+                            ),
                         });
                     }
                 }
             }
 
             AppCommand::ToggleLiveTranslate => {
+                tracing::info!(
+                    live_active = self.live_session.is_some(),
+                    selecting_region = self.live_selecting_region,
+                    "handling ToggleLiveTranslate command"
+                );
                 if self.live_session.is_some() {
                     self.stop_live_session();
                 } else if self.live_selecting_region {
@@ -1442,12 +1741,19 @@ impl AppController {
             }
 
             AppCommand::ConfirmLiveRegion(rect) => {
+                tracing::info!(?rect, "handling ConfirmLiveRegion command");
                 self.stop_live_session_silent();
                 self.live_selecting_region = false;
+                let lang = self.config.ui_language;
 
                 let Some(active) = self.active_capture.take() else {
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: "Chưa có khung hình chọn vùng Live Translate.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Chưa có khung hình chọn vùng Live Translate.",
+                            "No Live Translate region capture frame available.",
+                        )
+                        .to_owned(),
                     });
                     return true;
                 };
@@ -1456,14 +1762,20 @@ impl AppController {
                 if crop_physical.is_empty() {
                     let _ = self.ui_tx.send(UiEvent::HideSnipOverlay);
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: "Vùng chọn Live Translate quá nhỏ hoặc không hợp lệ.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Vùng chọn Live Translate quá nhỏ hoặc không hợp lệ.",
+                            "Selected Live Translate region is too small or invalid.",
+                        )
+                        .to_owned(),
                     });
                     return true;
                 }
 
                 let pack = self.config.ocr.live_pack;
                 let tier = self.config.ocr.tier;
-                if !self.services.model_store.is_installed(pack, tier) {
+                self.ensure_providers_initialized().await;
+                if !self.live_ocr_ready(pack, tier) {
                     self.pending_live_start = true;
                     let _ = self.ui_tx.send(UiEvent::HideSnipOverlay);
                     let _ = self
@@ -1479,7 +1791,6 @@ impl AppController {
                     crop_physical,
                     crop_logical: rect,
                 };
-                self.ensure_providers_initialized().await;
                 self.start_live_session_for_target(target, active.monitor, crop_physical, None);
             }
 
@@ -1489,7 +1800,8 @@ impl AppController {
 
                 let pack = self.config.ocr.live_pack;
                 let tier = self.config.ocr.tier;
-                if !self.services.model_store.is_installed(pack, tier) {
+                self.ensure_providers_initialized().await;
+                if !self.live_ocr_ready(pack, tier) {
                     self.pending_live_start = true;
                     let _ = self
                         .ui_tx
@@ -1533,7 +1845,6 @@ impl AppController {
                             width: geom.width,
                             height: geom.height,
                         };
-                        self.ensure_providers_initialized().await;
                         self.start_live_session_for_target(
                             LiveTarget::Window { window_id },
                             overlay_monitor,
@@ -1542,9 +1853,15 @@ impl AppController {
                         );
                     }
                     Err(err) => {
+                        let lang = self.config.ui_language;
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
                             message: format!(
-                                "Không thể chụp cửa sổ đích cho Live Translate: {err}"
+                                "{}: {err}",
+                                bi(
+                                    lang,
+                                    "Không thể chụp cửa sổ đích cho Live Translate",
+                                    "Failed to capture target window for Live Translate",
+                                )
                             ),
                         });
                     }
@@ -1560,6 +1877,7 @@ impl AppController {
             }
 
             AppCommand::ToggleLiveVisibility => {
+                let lang = self.config.ui_language;
                 if let Some(session) = &mut self.live_session {
                     session.overlay_visible = !session.overlay_visible;
                     let _ = self
@@ -1567,12 +1885,18 @@ impl AppController {
                         .send(UiEvent::LiveVisibilityChanged(session.overlay_visible));
                 } else {
                     let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: "Chưa có phiên Live Translate đang hoạt động.".to_owned(),
+                        message: bi(
+                            lang,
+                            "Chưa có phiên Live Translate đang hoạt động.",
+                            "No active Live Translate session.",
+                        )
+                        .to_owned(),
                     });
                 }
             }
 
             AppCommand::SwitchLiveDisplayMode => {
+                let lang = self.config.ui_language;
                 if let Some(session) = &mut self.live_session {
                     let requested = match session.display_mode {
                         LiveDisplayMode::InPlace => LiveDisplayMode::FloatingPanel,
@@ -1586,8 +1910,12 @@ impl AppController {
                         );
                         let _ = self.ui_tx.send(UiEvent::ShowToast {
                             message: eff.notice.unwrap_or_else(|| {
-                                "Môi trường hiển thị hiện tại không hỗ trợ Phủ đè trực tiếp."
-                                    .to_owned()
+                                bi(
+                                    lang,
+                                    "Môi trường hiển thị hiện tại không hỗ trợ Phủ đè trực tiếp.",
+                                    "Current display environment does not support In-place overlay.",
+                                )
+                                .to_owned()
                             }),
                         });
                     } else {
@@ -1612,18 +1940,33 @@ impl AppController {
                 }
             }
 
-            AppCommand::CopyLiveBlock(text) => match self.services.clipboard.set_text(&text) {
-                Ok(()) => {
-                    let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: "Đã sao chép câu thoại vào Clipboard.".to_owned(),
-                    });
+            AppCommand::CopyLiveBlock(text) => {
+                let lang = self.config.ui_language;
+                match self.services.clipboard.set_text(&text) {
+                    Ok(()) => {
+                        let _ = self.ui_tx.send(UiEvent::ShowToast {
+                            message: bi(
+                                lang,
+                                "Đã sao chép câu thoại vào Clipboard.",
+                                "Copied dialogue to Clipboard.",
+                            )
+                            .to_owned(),
+                        });
+                    }
+                    Err(err) => {
+                        let _ = self.ui_tx.send(UiEvent::ShowToast {
+                            message: format!(
+                                "{}: {err}",
+                                bi(
+                                    lang,
+                                    "Không thể sao chép câu thoại",
+                                    "Failed to copy dialogue",
+                                )
+                            ),
+                        });
+                    }
                 }
-                Err(err) => {
-                    let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: format!("Không thể sao chép câu thoại: {err}"),
-                    });
-                }
-            },
+            }
 
             AppCommand::Quit => {
                 self.active_ask_ai = None;
@@ -1676,6 +2019,7 @@ impl AppController {
     }
 
     async fn reload_providers(&mut self, rebuild_translator: bool) -> Option<String> {
+        let lang = self.config.ui_language;
         let mut warning_notice = None;
         if translate_config_needs_keyring(&self.config.translate) {
             match load_provider_secrets(&self.services.secrets).await {
@@ -1685,9 +2029,14 @@ impl AppController {
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "failed to load secrets from OS keyring");
-                    warning_notice = Some(format!(
-                        "Không thể đọc API key từ OS Keyring ({err}); tạm thời dùng cấu hình hiện có."
-                    ));
+                    warning_notice = Some(match lang {
+                        UiLanguage::Vietnamese => format!(
+                            "Không thể đọc API key từ OS Keyring ({err}); tạm thời dùng cấu hình hiện có."
+                        ),
+                        UiLanguage::English => format!(
+                            "Unable to read API key from OS Keyring ({err}); temporarily using existing configuration."
+                        ),
+                    });
                 }
             }
         }
@@ -1735,10 +2084,16 @@ impl AppController {
                             ))
                         });
                     self.shared_translator.replace(fallback);
-                    warning_notice = Some(format!(
-                        "Nhà cung cấp dịch `{}` chưa sẵn sàng ({err}); tạm thời chuyển về Free Web.",
-                        self.config.translate.provider
-                    ));
+                    warning_notice = Some(match lang {
+                        UiLanguage::Vietnamese => format!(
+                            "Nhà cung cấp dịch `{}` chưa sẵn sàng ({err}); tạm thời chuyển về Free Web.",
+                            self.config.translate.provider
+                        ),
+                        UiLanguage::English => format!(
+                            "Translation provider `{}` is not ready ({err}); temporarily falling back to Free Web.",
+                            self.config.translate.provider
+                        ),
+                    });
                 }
             }
         }
@@ -1747,10 +2102,237 @@ impl AppController {
         warning_notice
     }
 
+    async fn trigger_square_to_search(&mut self) {
+        self.active_ask_ai = None;
+        self.abort_in_flight_task().await;
+        self.pending_action = None;
+        self.pending_live_start = false;
+        self.live_selecting_region = false;
+        self.last_selection = None;
+        self.last_action_kind = None;
+        self.active_snip_pack = self.config.ocr.snip_pack;
+
+        match self.services.capturer.capture_active_monitor() {
+            Ok((monitor, frame)) => {
+                tracing::info!(
+                    monitor_id = monitor.id,
+                    width = frame.width,
+                    height = frame.height,
+                    scale = frame.scale_factor,
+                    "captured active monitor for Square to Search"
+                );
+                self.active_capture = Some(ActiveCapture {
+                    monitor: monitor.clone(),
+                    frame: frame.clone(),
+                });
+                let _ = self.ui_tx.send(UiEvent::ShowSnipOverlay { monitor, frame });
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to capture active monitor");
+                let lang = self.config.ui_language;
+                let _ = self.ui_tx.send(UiEvent::ShowToast {
+                    message: format!(
+                        "{}: {err}",
+                        bi(lang, "Không thể chụp màn hình", "Failed to capture screen")
+                    ),
+                });
+            }
+        }
+    }
+
+    fn reconcile_autostart_before_save(
+        &self,
+        updated: &mut AppConfig,
+        previous_autostart: bool,
+    ) -> Option<String> {
+        if previous_autostart == updated.autostart {
+            return None;
+        }
+        if let Some(syncer) = &self.services.autostart_syncer
+            && let Err(err) = syncer(updated.autostart)
+        {
+            let lang = updated.ui_language;
+            tracing::warn!(
+                requested = updated.autostart,
+                previous = previous_autostart,
+                error = %err,
+                "failed to sync OS login autostart; rolling back autostart flag"
+            );
+            updated.autostart = previous_autostart;
+            return Some(format!(
+                "{}: {err}",
+                bi(
+                    lang,
+                    "Không thể cập nhật tự khởi động cùng hệ thống",
+                    "Failed to update login autostart",
+                )
+            ));
+        }
+        None
+    }
+
+    async fn persist_updated_config(
+        &mut self,
+        mut updated: AppConfig,
+        reload_hotkeys_and_live: bool,
+    ) -> bool {
+        let previous_autostart = self.config.autostart;
+        let autostart_warning =
+            self.reconcile_autostart_before_save(&mut updated, previous_autostart);
+
+        if let Err(err) = self.services.config_store.save(&updated) {
+            if autostart_warning.is_none()
+                && previous_autostart != updated.autostart
+                && let Some(syncer) = &self.services.autostart_syncer
+            {
+                let _ = syncer(previous_autostart);
+            }
+            let lang = self.config.ui_language;
+            tracing::warn!(error = %err, "failed to save settings");
+            let _ = self.ui_tx.send(UiEvent::ShowToast {
+                message: format!(
+                    "{}: {err}",
+                    bi(lang, "Lỗi lưu cài đặt", "Failed to save settings")
+                ),
+            });
+            return false;
+        }
+
+        let lang_changed = self.config.ui_language != updated.ui_language;
+        let translate_changed = self.config.translate != updated.translate;
+        let hotkeys_changed = reload_hotkeys_and_live && self.config.hotkeys != updated.hotkeys;
+        let device_changed = self.config.ocr.device != updated.ocr.device;
+        let render_prefs_changed = reload_hotkeys_and_live
+            && (self.config.live.backdrop_mode != updated.live.backdrop_mode
+                || self.config.live.auto_match_font != updated.live.auto_match_font);
+        let live_restart_needed = reload_hotkeys_and_live
+            && self.live_session.is_some()
+            && (translate_changed
+                || device_changed
+                || lang_changed
+                || self.config.live.ocr_mode != updated.live.ocr_mode
+                || self.config.live.max_ocr_dim != updated.live.max_ocr_dim
+                || self.config.live.source_lang != updated.live.source_lang
+                || self.config.live.target_lang != updated.live.target_lang
+                || self.config.live.reading_direction != updated.live.reading_direction
+                || self.config.live.debounce_ms != updated.live.debounce_ms
+                || (self.config.live.overlay_font_size - updated.live.overlay_font_size).abs()
+                    > f32::EPSILON
+                || self.config.live.display_mode != updated.live.display_mode
+                || self.config.ocr.live_pack != updated.ocr.live_pack
+                || self.config.ocr.tier != updated.ocr.tier);
+
+        self.config = updated.clone();
+        self.active_snip_pack = self.config.ocr.snip_pack;
+        if translate_changed {
+            self.services.translation_cache.lock().await.clear();
+        }
+        if device_changed {
+            self.services
+                .ocr
+                .reconfigure_device(updated.ocr.device)
+                .await;
+        }
+        let fallback_notice = self.reload_providers(true).await;
+
+        tracing::info!(
+            device = ?updated.ocr.device,
+            hotkeys_changed,
+            device_changed,
+            "saved settings to config.toml"
+        );
+        let lang = self.config.ui_language;
+        let status_text = autostart_warning.clone().unwrap_or_else(|| {
+            bi(
+                lang,
+                "Đã lưu cài đặt vào config.toml.",
+                "Saved settings to config.toml.",
+            )
+            .to_owned()
+        });
+        let _ = self.ui_tx.send(UiEvent::SettingsSaved {
+            config: Box::new(updated.clone()),
+            status_text,
+        });
+        let statuses = self
+            .services
+            .model_store
+            .list_statuses(&self.services.model_manifest);
+        let _ = self.ui_tx.send(UiEvent::ModelPacksUpdated(statuses));
+        if lang_changed {
+            let _ = self.ui_tx.send(UiEvent::UpdateTrayLanguage(lang));
+        }
+        if hotkeys_changed {
+            let _ = self.ui_tx.send(UiEvent::ReloadHotkeys(updated.hotkeys));
+        }
+        if live_restart_needed {
+            self.restart_active_live_session();
+        } else if render_prefs_changed && let Some(session) = &self.live_session {
+            session.handle.update_render_prefs(
+                self.config.live.backdrop_mode,
+                self.config.live.auto_match_font,
+            );
+        }
+        let notices: Vec<String> = [autostart_warning, fallback_notice]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !notices.is_empty() {
+            let _ = self.ui_tx.send(UiEvent::ShowToast {
+                message: notices.join(" | "),
+            });
+        }
+        true
+    }
+
+    fn apply_live_render_pref_change(
+        &mut self,
+        backdrop_mode: LiveBackdropMode,
+        auto_match_font: bool,
+    ) {
+        self.config.live.backdrop_mode = backdrop_mode;
+        self.config.live.auto_match_font = auto_match_font;
+        if let Err(err) = self.services.config_store.save(&self.config) {
+            let lang = self.config.ui_language;
+            let _ = self.ui_tx.send(UiEvent::ShowToast {
+                message: format!(
+                    "{}: {err}",
+                    bi(lang, "Lỗi lưu cài đặt", "Failed to save settings")
+                ),
+            });
+        }
+        if let Some(session) = &self.live_session {
+            session
+                .handle
+                .update_render_prefs(backdrop_mode, auto_match_font);
+        }
+        let _ = self.ui_tx.send(UiEvent::LiveQuickPrefsUpdated {
+            config: Box::new(self.config.clone()),
+        });
+    }
+
+    fn live_ocr_ready(&self, pack: OcrLanguagePack, tier: OcrModelTier) -> bool {
+        (self.config.live.ocr_mode == LiveOcrMode::VisionAi && self.vision_ai.is_some())
+            || self.services.model_store.is_installed(pack, tier)
+    }
+
+    fn restart_active_live_session(&mut self) {
+        let Some(mut old) = self.live_session.take() else {
+            return;
+        };
+        old.handle.stop();
+        let target = old.target.clone();
+        let monitor = old.overlay_monitor.clone();
+        let rect = old.overlay_physical_rect;
+        let fullscreen_override = old.target_fullscreen_override;
+        self.start_live_session_for_target(target, monitor, rect, fullscreen_override);
+    }
+
     async fn begin_live_region_picker(&mut self) {
         let pack = self.config.ocr.live_pack;
         let tier = self.config.ocr.tier;
-        if !self.services.model_store.is_installed(pack, tier) {
+        self.ensure_providers_initialized().await;
+        if !self.live_ocr_ready(pack, tier) {
             self.pending_live_start = true;
             self.pending_action = None;
             let _ = self
@@ -1777,9 +2359,17 @@ impl AppController {
                     .send(UiEvent::ShowLiveRegionPicker { monitor, frame });
             }
             Err(err) => {
+                let lang = self.config.ui_language;
                 tracing::warn!(error = %err, "failed to capture active monitor for Live Translate");
                 let _ = self.ui_tx.send(UiEvent::ShowToast {
-                    message: format!("Không thể chụp màn hình cho Live Translate: {err}"),
+                    message: format!(
+                        "{}: {err}",
+                        bi(
+                            lang,
+                            "Không thể chụp màn hình cho Live Translate",
+                            "Failed to capture screen for Live Translate",
+                        )
+                    ),
                 });
             }
         }
@@ -1810,16 +2400,21 @@ impl AppController {
 
         let loop_config = LiveLoopConfig::from_app_config(&self.config);
         let handle = spawn_live_session(
-            target,
+            target.clone(),
             loop_config,
             Arc::clone(&self.services.capturer),
             Arc::clone(&self.services.ocr),
             Arc::clone(&self.shared_translator) as Arc<dyn Translator>,
+            self.vision_ai.clone(),
             self.ui_tx.clone(),
         );
 
         self.live_session = Some(ActiveLiveSession {
             handle,
+            target,
+            overlay_monitor: overlay_monitor.clone(),
+            overlay_physical_rect,
+            target_fullscreen_override,
             display_mode: effective.mode,
             can_inplace,
             target_is_fullscreen,
@@ -1872,7 +2467,12 @@ impl AppController {
 
     fn crop_active_selection(&self, rect: LogicalRect) -> Result<CaptureFrame, String> {
         let Some(active) = &self.active_capture else {
-            return Err("Chưa có khung hình chụp màn hình đang hoạt động.".to_owned());
+            return Err(bi(
+                self.config.ui_language,
+                "Chưa có khung hình chụp màn hình đang hoạt động.",
+                "No active screen capture frame available.",
+            )
+            .to_owned());
         };
         let physical = logical_to_physical_crop(rect, &active.monitor);
         crop_frame(&active.frame, physical).map_err(|err| err.to_string())
@@ -1892,7 +2492,12 @@ impl AppController {
 
         if self.active_capture.is_none() {
             let _ = self.ui_tx.send(UiEvent::ShowCardError {
-                message: "Chưa có khung hình chụp màn hình đang hoạt động.".to_owned(),
+                message: bi(
+                    self.config.ui_language,
+                    "Chưa có khung hình chụp màn hình đang hoạt động.",
+                    "No active screen capture frame available.",
+                )
+                .to_owned(),
             });
             return;
         }
@@ -1924,6 +2529,7 @@ impl AppController {
         let clipboard = Arc::clone(&self.services.clipboard);
         let source_lang = self.config.translate.source_lang.clone();
         let target_lang = self.config.translate.target_lang.clone();
+        let lang = self.config.ui_language;
         let ui_tx = self.ui_tx.clone();
 
         let handle = tokio::spawn(async move {
@@ -1937,8 +2543,12 @@ impl AppController {
             }
 
             let lines = match ocr_res {
-                Ok(lines) => lines,
+                Ok(lines) => {
+                    tracing::info!(?kind, ?pack, line_count = lines.len(), "snip OCR completed");
+                    lines
+                }
                 Err(err) => {
+                    tracing::warn!(?kind, ?pack, error = %err, "snip OCR failed");
                     let _ = ui_tx.send(UiEvent::ShowCardError {
                         message: err.to_string(),
                     });
@@ -1958,8 +2568,11 @@ impl AppController {
                     if *cancel_rx.borrow() {
                         return;
                     }
-                    let status_text =
-                        format!("PP-OCRv5 ({}) · Đã trích xuất chữ", pack_to_id(pack));
+                    let status_text = format!(
+                        "PP-OCRv5 ({}) · {}",
+                        pack_to_id(pack),
+                        bi(lang, "Đã trích xuất chữ", "Text extracted")
+                    );
                     let _ = ui_tx.send(UiEvent::ShowInlineResult {
                         ocr_text,
                         translated_text: None,
@@ -1974,8 +2587,9 @@ impl AppController {
                             translated_text: Some(String::new()),
                             pack,
                             status_text: format!(
-                                "PP-OCRv5 ({}) · Không phát hiện chữ",
-                                pack_to_id(pack)
+                                "PP-OCRv5 ({}) · {}",
+                                pack_to_id(pack),
+                                bi(lang, "Không phát hiện chữ", "No text detected")
                             ),
                         });
                         return;
@@ -2016,6 +2630,28 @@ impl AppController {
         });
 
         self.in_flight_task = Some(handle);
+    }
+}
+
+const fn bi(lang: UiLanguage, vi: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        UiLanguage::Vietnamese => vi,
+        UiLanguage::English => en,
+    }
+}
+
+fn missing_model_pack_message(
+    lang: UiLanguage,
+    pack: OcrLanguagePack,
+    tier: OcrModelTier,
+) -> String {
+    match lang {
+        UiLanguage::Vietnamese => {
+            format!("Không tìm thấy gói model {pack:?} ({tier:?}) trong manifest.")
+        }
+        UiLanguage::English => {
+            format!("Model pack {pack:?} ({tier:?}) was not found in the manifest.")
+        }
     }
 }
 
@@ -2114,7 +2750,7 @@ mod tests {
             scale_factor: 1.0,
             rgba: vec![200; 4 * 3 * 4],
         };
-        let encoded = encode_frame_as_png(&frame);
+        let encoded = encode_frame_as_png(&frame, UiLanguage::Vietnamese);
         assert!(encoded.is_ok(), "expected valid PNG encoding: {encoded:?}");
         let png = encoded.unwrap_or_default();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -2125,7 +2761,10 @@ mod tests {
             scale_factor: 1.0,
             rgba: vec![0; 4],
         };
-        assert!(encode_frame_as_png(&bad_frame).is_err());
+        let err_vi = encode_frame_as_png(&bad_frame, UiLanguage::Vietnamese);
+        assert!(err_vi.is_err());
+        let err_en = encode_frame_as_png(&bad_frame, UiLanguage::English);
+        assert!(matches!(err_en, Err(ref msg) if msg.is_ascii() && msg.contains("invalid")));
 
         let zero_frame = CaptureFrame {
             width: 0,
@@ -2133,7 +2772,7 @@ mod tests {
             scale_factor: 1.0,
             rgba: Vec::new(),
         };
-        assert!(encode_frame_as_png(&zero_frame).is_err());
+        assert!(encode_frame_as_png(&zero_frame, UiLanguage::English).is_err());
     }
 
     #[test]
@@ -2145,5 +2784,947 @@ mod tests {
         let dbg = format!("{cmd:?}");
         assert!(!dbg.contains("sk-super-secret-value"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    struct TestCaptureSpy {
+        monitor: MonitorGeometry,
+        frame: CaptureFrame,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TestCaptureSpy {
+        fn new(width: u32, height: u32) -> Self {
+            Self {
+                monitor: MonitorGeometry {
+                    id: 1,
+                    name: "SpyMon".to_owned(),
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                    scale_factor: 1.0,
+                    is_primary: true,
+                },
+                frame: CaptureFrame {
+                    width,
+                    height,
+                    scale_factor: 1.0,
+                    rgba: vec![240; (width as usize) * (height as usize) * 4],
+                },
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ScreenCapturer for TestCaptureSpy {
+        fn list_monitors(&self) -> Result<Vec<MonitorGeometry>, PlatformError> {
+            Ok(vec![self.monitor.clone()])
+        }
+
+        fn capture_monitor(&self, monitor_id: u32) -> Result<CaptureFrame, PlatformError> {
+            if monitor_id != self.monitor.id {
+                return Err(PlatformError::MonitorNotFound(monitor_id));
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.frame.clone())
+        }
+
+        fn capture_active_monitor(&self) -> Result<(MonitorGeometry, CaptureFrame), PlatformError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok((self.monitor.clone(), self.frame.clone()))
+        }
+    }
+
+    struct TestNoopClipboard;
+
+    impl ClipboardService for TestNoopClipboard {
+        fn set_text(&self, _text: &str) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn set_image_rgba(&self, _w: usize, _h: usize, _rgba: &[u8]) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    struct TestNoopBrowser;
+
+    impl BrowserOpener for TestNoopBrowser {
+        fn open_url(&self, _url: &str) -> Result<(), SearchError> {
+            Ok(())
+        }
+    }
+
+    struct TestVisualSearcher;
+
+    impl VisualSearcher for TestVisualSearcher {
+        fn search<'a>(
+            &'a self,
+            _frame: &'a CaptureFrame,
+            config: &'a VisualSearchConfig,
+        ) -> BoxFuture<'a, Result<VisualSearchOutcome, SearchError>> {
+            Box::pin(async move {
+                Ok(VisualSearchOutcome::OpenedResultUrl {
+                    engine: config.engine,
+                    url: "https://example.invalid/visual".to_owned(),
+                })
+            })
+        }
+    }
+
+    struct TestNoopDownloader;
+
+    impl PackDownloader for TestNoopDownloader {
+        fn download_pack<'a>(
+            &'a self,
+            _store: &'a ModelStore,
+            _spec: &'a ModelPackSpec,
+            _on_progress: ProgressCallback,
+        ) -> BoxFuture<'a, Result<PathBuf, OcrError>> {
+            Box::pin(async { Err(OcrError::InferenceFailed("unused".to_owned())) })
+        }
+    }
+
+    struct TestStubOcr {
+        lines: Vec<OcrLine>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TestStubOcr {
+        fn with_lines(lines: Vec<OcrLine>) -> Self {
+            Self {
+                lines,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl OcrEngine for TestStubOcr {
+        fn recognize<'a>(
+            &'a self,
+            _frame: &'a CaptureFrame,
+            _pack: OcrLanguagePack,
+            _tier: OcrModelTier,
+        ) -> sts_ocr::engine::BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(self.lines.clone())
+            })
+        }
+    }
+
+    struct TestCountingTranslator {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TestCountingTranslator {
+        fn new() -> Self {
+            Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Translator for TestCountingTranslator {
+        fn provider_name(&self) -> &'static str {
+            "test-translator"
+        }
+
+        fn translate<'a>(
+            &'a self,
+            request: &'a TranslateRequest,
+        ) -> sts_translate::BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(TranslateResponse {
+                    translations: request.texts.iter().map(|t| format!("VI:{t}")).collect(),
+                    provider_name: "test-translator".to_owned(),
+                })
+            })
+        }
+    }
+
+    fn build_test_services(
+        dir: &std::path::Path,
+        capturer: Arc<dyn ScreenCapturer>,
+        ocr: Arc<dyn OcrEngine>,
+        translator: Arc<dyn Translator>,
+        autostart_syncer: Option<AutostartSyncer>,
+    ) -> AppServices {
+        AppServices {
+            config_store: ConfigStore::new(dir.join("config.toml")),
+            model_store: ModelStore::new(dir.join("models")),
+            model_manifest: ModelManifest::builtin(),
+            downloader: Arc::new(TestNoopDownloader),
+            capturer,
+            clipboard: Arc::new(TestNoopClipboard),
+            ocr,
+            translator,
+            visual_search: Arc::new(TestVisualSearcher),
+            browser: Arc::new(TestNoopBrowser),
+            display_server: DisplayServer::Windows,
+            secrets: Arc::new(MemorySecretStore::new()),
+            translation_cache: Arc::new(AsyncMutex::new(TranslationCache::new(32))),
+            provider_builder: Arc::new(DefaultProviderBuilder),
+            autostart_syncer,
+        }
+    }
+
+    #[tokio::test]
+    async fn completing_or_skipping_onboarding_persists_flag_and_never_reopens_on_next_boot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_core::types::{LiveBackdropMode, UiLanguage};
+
+        let dir = tempfile::TempDir::new()?;
+        let autostart_calls = Arc::new(StdMutex::new(Vec::<bool>::new()));
+        let autostart_spy_ref = Arc::clone(&autostart_calls);
+        let autostart_syncer: AutostartSyncer = Arc::new(move |enabled| {
+            if let Ok(mut guard) = autostart_spy_ref.lock() {
+                guard.push(enabled);
+            }
+            Ok(())
+        });
+
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(Vec::new()));
+        let translator = Arc::new(TestCountingTranslator::new());
+
+        let services1 = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            Some(Arc::clone(&autostart_syncer)),
+        );
+        assert!(
+            !services1
+                .config_store
+                .load_or_default()?
+                .config()
+                .onboarding_completed
+        );
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services1)?;
+
+        let mut updated_config = AppConfig {
+            ui_language: UiLanguage::English,
+            autostart: true,
+            start_minimized_to_tray: true,
+            ..AppConfig::default()
+        };
+        updated_config.live.backdrop_mode = LiveBackdropMode::Blur;
+
+        cmd_tx.send(AppCommand::CompleteOnboarding {
+            launch_snip: false,
+            updated_config,
+        })?;
+
+        let mut saw_show_main = false;
+        let mut saw_tray_lang = false;
+        for _ in 0..8 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx.recv())
+                .await?
+                .ok_or("channel closed")?;
+            match ev {
+                UiEvent::ShowMainWindow { tab, onboarding } => {
+                    assert_eq!(tab, Some(0));
+                    assert!(!onboarding);
+                    saw_show_main = true;
+                    break;
+                }
+                UiEvent::UpdateTrayLanguage(lang) => {
+                    assert_eq!(lang, UiLanguage::English);
+                    saw_tray_lang = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_show_main, "expected ShowMainWindow(onboarding: false)");
+        assert!(saw_tray_lang, "expected UpdateTrayLanguage(English)");
+        assert_eq!(
+            autostart_calls
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
+            vec![true]
+        );
+
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+
+        // Verify persisted config.toml on disk.
+        let persisted = ConfigStore::new(dir.path().join("config.toml"))
+            .load_or_default()?
+            .into_config();
+        assert!(persisted.onboarding_completed);
+        assert_eq!(persisted.ui_language, UiLanguage::English);
+        assert!(persisted.autostart);
+        assert!(persisted.start_minimized_to_tray);
+        assert_eq!(persisted.live.backdrop_mode, LiveBackdropMode::Blur);
+
+        // Next boot: must NOT reopen onboarding, and OCR missing still triggers FirstRunOcrModal while VisualSearch works.
+        let services2 = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            Some(autostart_syncer),
+        );
+        let (cmd_tx2, mut ui_rx2, handle2) = AppController::spawn(services2)?;
+
+        cmd_tx2.send(AppCommand::ShowMainWindow(Some(0)))?;
+        let boot_main = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx2.recv())
+            .await?
+            .ok_or("channel closed")?;
+        assert_eq!(
+            boot_main,
+            UiEvent::ShowMainWindow {
+                tab: Some(0),
+                onboarding: false,
+            }
+        );
+
+        cmd_tx2.send(AppCommand::TriggerSquareToSearch)?;
+        let snip_ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx2.recv())
+            .await?
+            .ok_or("channel closed")?;
+        assert!(matches!(snip_ev, UiEvent::ShowSnipOverlay { .. }));
+
+        let rect = LogicalRect {
+            x: 10.0,
+            y: 10.0,
+            width: 80.0,
+            height: 40.0,
+        };
+        cmd_tx2.send(AppCommand::RunOcrCopy(rect))?;
+        let modal_ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx2.recv())
+            .await?
+            .ok_or("channel closed")?;
+        assert!(matches!(modal_ev, UiEvent::ShowFirstRunOcrModal { .. }));
+
+        cmd_tx2.send(AppCommand::RunVisualSearch(rect))?;
+        let search_ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx2.recv())
+            .await?
+            .ok_or("channel closed")?;
+        assert!(matches!(search_ev, UiEvent::VisualSearchDone(_)));
+
+        cmd_tx2.send(AppCommand::Quit)?;
+        let _ = handle2.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn home_launch_hides_main_window_before_capturing_screen()
+    -> Result<(), Box<dyn std::error::Error>> {
+        tokio::time::pause();
+
+        let dir = tempfile::TempDir::new()?;
+        let capturer = Arc::new(TestCaptureSpy::new(320, 240));
+        let ocr = Arc::new(TestStubOcr::with_lines(Vec::new()));
+        let translator = Arc::new(TestCountingTranslator::new());
+
+        let services = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            ocr,
+            translator,
+            None,
+        );
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        cmd_tx.send(AppCommand::LaunchSquareToSearch)?;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+
+        let first = ui_rx
+            .try_recv()
+            .map_err(|err| format!("expected HideMainWindow before screen capture: {err}"))?;
+        assert_eq!(first, UiEvent::HideMainWindow);
+        assert_eq!(
+            capturer.call_count(),
+            0,
+            "capturer must NOT run before the 160ms compositor hide delay completes"
+        );
+
+        tokio::time::advance(std::time::Duration::from_millis(165)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(capturer.call_count(), 1);
+        let second = ui_rx
+            .try_recv()
+            .map_err(|err| format!("expected ShowSnipOverlay after 160ms delay: {err}"))?;
+        assert!(matches!(second, UiEvent::ShowSnipOverlay { .. }));
+
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_cycle_backdrop_and_toggle_autofont_update_config_and_active_live_overlay()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_core::types::LiveBackdropMode;
+
+        tokio::time::pause();
+
+        let dir = tempfile::TempDir::new()?;
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(vec![OcrLine {
+            bbox: PhysicalRect {
+                x: 20,
+                y: 20,
+                width: 80,
+                height: 30,
+            },
+            text: "HELLO!".to_owned(),
+            confidence: 0.99,
+            is_vertical: false,
+        }]));
+        let translator = Arc::new(TestCountingTranslator::new());
+
+        let services = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+        );
+        let pack_dir = services
+            .model_store
+            .pack_dir(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::create_dir_all(&pack_dir)?;
+        let paths = services
+            .model_store
+            .pack_paths(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::write(&paths.det, b"det")?;
+        std::fs::write(&paths.rec, b"rec")?;
+        std::fs::write(&paths.dict, b"dict")?;
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        cmd_tx.send(AppCommand::ToggleLiveTranslate)?;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        let _ = ui_rx.try_recv()?;
+
+        cmd_tx.send(AppCommand::ConfirmLiveRegion(LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 120.0,
+        }))?;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+
+        // Advance past debounce for initial settled LiveBlocksUpdated.
+        let mut initial_blocks = None;
+        for _ in 0..24 {
+            tokio::time::advance(std::time::Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                if let UiEvent::LiveBlocksUpdated { blocks, .. } = ev {
+                    initial_blocks = Some(blocks);
+                }
+            }
+            if initial_blocks.is_some() {
+                break;
+            }
+        }
+        let initial = initial_blocks.ok_or("expected initial LiveBlocksUpdated")?;
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].backdrop_mode, LiveBackdropMode::Erase);
+        assert_eq!(ocr.call_count(), 1);
+        assert_eq!(translator.call_count(), 1);
+
+        // Cycle Erase -> Blur
+        cmd_tx.send(AppCommand::CycleLiveBackdropMode)?;
+        let mut saw_pref_blur = false;
+        let mut blur_blocks = None;
+        for _ in 0..10 {
+            tokio::time::advance(std::time::Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                match ev {
+                    UiEvent::LiveQuickPrefsUpdated { config } => {
+                        assert_eq!(config.live.backdrop_mode, LiveBackdropMode::Blur);
+                        saw_pref_blur = true;
+                    }
+                    UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                        blur_blocks = Some(blocks);
+                    }
+                    _ => {}
+                }
+            }
+            if saw_pref_blur && blur_blocks.is_some() {
+                break;
+            }
+        }
+        assert!(saw_pref_blur, "expected LiveQuickPrefsUpdated(Blur)");
+        let blur_blocks = blur_blocks.ok_or("expected active overlay rerender in Blur mode")?;
+        assert_eq!(blur_blocks[0].backdrop_mode, LiveBackdropMode::Blur);
+        assert_eq!(ocr.call_count(), 1);
+        assert_eq!(translator.call_count(), 1);
+
+        // Cycle Blur -> SolidFill -> Erase
+        cmd_tx.send(AppCommand::CycleLiveBackdropMode)?;
+        for _ in 0..6 {
+            tokio::task::yield_now().await;
+        }
+        while let Ok(ev) = ui_rx.try_recv() {
+            if let UiEvent::LiveQuickPrefsUpdated { config } = ev {
+                assert_eq!(config.live.backdrop_mode, LiveBackdropMode::SolidFill);
+            }
+        }
+
+        cmd_tx.send(AppCommand::CycleLiveBackdropMode)?;
+        let mut saw_pref_erase = false;
+        for _ in 0..10 {
+            tokio::time::advance(std::time::Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                if let UiEvent::LiveQuickPrefsUpdated { config } = ev {
+                    assert_eq!(config.live.backdrop_mode, LiveBackdropMode::Erase);
+                    saw_pref_erase = true;
+                }
+            }
+            if saw_pref_erase {
+                break;
+            }
+        }
+        assert!(saw_pref_erase, "expected LiveQuickPrefsUpdated(Erase)");
+        let persisted = ConfigStore::new(dir.path().join("config.toml"))
+            .load_or_default()?
+            .into_config();
+        assert_eq!(persisted.live.backdrop_mode, LiveBackdropMode::Erase);
+        while ui_rx.try_recv().is_ok() {}
+
+        // Toggle Auto Match Font -> false
+        cmd_tx.send(AppCommand::ToggleLiveAutoMatchFont)?;
+        let mut saw_autofont_off = false;
+        let mut rerendered_plain = None;
+        for _ in 0..10 {
+            tokio::time::advance(std::time::Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                match ev {
+                    UiEvent::LiveQuickPrefsUpdated { config } => {
+                        assert!(!config.live.auto_match_font);
+                        saw_autofont_off = true;
+                    }
+                    UiEvent::LiveBlocksUpdated { blocks, .. } => {
+                        rerendered_plain = Some(blocks);
+                    }
+                    _ => {}
+                }
+            }
+            if saw_autofont_off && rerendered_plain.is_some() {
+                break;
+            }
+        }
+        assert!(
+            saw_autofont_off,
+            "expected LiveQuickPrefsUpdated(auto_match_font=false)"
+        );
+        let rerendered_plain =
+            rerendered_plain.ok_or("expected LiveBlocksUpdated after autofont toggle")?;
+        assert_eq!(rerendered_plain[0].translated_text, "VI:HELLO!");
+        assert_eq!(ocr.call_count(), 1);
+        assert_eq!(translator.call_count(), 1);
+
+        let persisted2 = ConfigStore::new(dir.path().join("config.toml"))
+            .load_or_default()?
+            .into_config();
+        assert!(!persisted2.live.auto_match_font);
+
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn autostart_sync_failure_rolls_back_config_and_surfaces_warning_after_settings_saved()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let failing_syncer: AutostartSyncer = Arc::new(|_enabled| {
+            Err(sts_platform::PlatformError::AutostartFailed(
+                "registry denied".to_owned(),
+            ))
+        });
+
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(Vec::new()));
+        let translator = Arc::new(TestCountingTranslator::new());
+        let services =
+            build_test_services(dir.path(), capturer, ocr, translator, Some(failing_syncer));
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        let onboarding_cfg = AppConfig {
+            ui_language: UiLanguage::English,
+            autostart: true,
+            ..AppConfig::default()
+        };
+        cmd_tx.send(AppCommand::CompleteOnboarding {
+            launch_snip: false,
+            updated_config: onboarding_cfg,
+        })?;
+
+        let mut onboarding_events = Vec::new();
+        for _ in 0..8 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx.recv())
+                .await?
+                .ok_or("channel closed")?;
+            let done = matches!(ev, UiEvent::ShowToast { .. });
+            onboarding_events.push(ev);
+            if done {
+                break;
+            }
+        }
+        let saved_idx = onboarding_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::SettingsSaved { .. }))
+            .ok_or("expected SettingsSaved during CompleteOnboarding")?;
+        let toast_idx = onboarding_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::ShowToast { .. }))
+            .ok_or("expected ShowToast after SettingsSaved during CompleteOnboarding")?;
+        assert!(
+            toast_idx > saved_idx,
+            "autostart warning toast must arrive after SettingsSaved so status is not overwritten"
+        );
+        if let UiEvent::SettingsSaved { config, .. } = &onboarding_events[saved_idx] {
+            assert!(!config.autostart, "failed autostart sync must roll back");
+        }
+        if let UiEvent::ShowToast { message } = &onboarding_events[toast_idx] {
+            assert!(
+                message.contains("registry denied"),
+                "expected autostart error detail in toast, got {message}"
+            );
+        }
+
+        let persisted_after_onboarding = ConfigStore::new(dir.path().join("config.toml"))
+            .load_or_default()?
+            .into_config();
+        assert!(persisted_after_onboarding.onboarding_completed);
+        assert!(!persisted_after_onboarding.autostart);
+
+        while ui_rx.try_recv().is_ok() {}
+
+        let updated = AppConfig {
+            onboarding_completed: true,
+            ui_language: UiLanguage::English,
+            autostart: true,
+            ..AppConfig::default()
+        };
+        cmd_tx.send(AppCommand::SaveSettings(updated))?;
+
+        let mut save_events = Vec::new();
+        for _ in 0..8 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx.recv())
+                .await?
+                .ok_or("channel closed")?;
+            let done = matches!(ev, UiEvent::ShowToast { .. });
+            save_events.push(ev);
+            if done {
+                break;
+            }
+        }
+        let save_idx = save_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::SettingsSaved { .. }))
+            .ok_or("expected SettingsSaved during SaveSettings")?;
+        let save_toast_idx = save_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::ShowToast { .. }))
+            .ok_or("expected ShowToast after SettingsSaved during SaveSettings")?;
+        assert!(save_toast_idx > save_idx);
+        if let UiEvent::SettingsSaved { config, .. } = &save_events[save_idx] {
+            assert!(!config.autostart, "SaveSettings must roll back autostart");
+        }
+
+        let persisted_after_save = ConfigStore::new(dir.path().join("config.toml"))
+            .load_or_default()?
+            .into_config();
+        assert!(!persisted_after_save.autostart);
+
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn save_settings_restarts_active_live_session_on_live_config_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_core::types::LiveDisplayMode;
+
+        struct TestStubProviderBuilder {
+            translator: Arc<dyn Translator>,
+        }
+
+        impl ProviderBuilder for TestStubProviderBuilder {
+            fn build_translator(
+                &self,
+                _config: &sts_core::config::TranslateConfig,
+                _secrets: &sts_translate::ProviderSecrets,
+                _cache: Arc<AsyncMutex<TranslationCache>>,
+            ) -> Result<Arc<dyn Translator>, sts_translate::TranslateError> {
+                Ok(Arc::clone(&self.translator))
+            }
+
+            fn build_vision_ai(
+                &self,
+                _config: &sts_core::config::TranslateConfig,
+                _secrets: &sts_translate::ProviderSecrets,
+            ) -> Result<
+                Option<Arc<dyn sts_translate::VisionAiProvider>>,
+                sts_translate::TranslateError,
+            > {
+                Ok(None)
+            }
+        }
+
+        tokio::time::pause();
+
+        let dir = tempfile::TempDir::new()?;
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(vec![OcrLine {
+            bbox: PhysicalRect {
+                x: 20,
+                y: 20,
+                width: 80,
+                height: 30,
+            },
+            text: "HELLO!".to_owned(),
+            confidence: 0.99,
+            is_vertical: false,
+        }]));
+        let translator = Arc::new(TestCountingTranslator::new());
+
+        let mut services = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+        );
+        services.provider_builder = Arc::new(TestStubProviderBuilder {
+            translator: Arc::clone(&translator) as Arc<dyn Translator>,
+        });
+        let pack_dir = services
+            .model_store
+            .pack_dir(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::create_dir_all(&pack_dir)?;
+        let paths = services
+            .model_store
+            .pack_paths(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::write(&paths.det, b"det")?;
+        std::fs::write(&paths.rec, b"rec")?;
+        std::fs::write(&paths.dict, b"dict")?;
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        cmd_tx.send(AppCommand::ToggleLiveTranslate)?;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        let _ = ui_rx.try_recv()?;
+
+        cmd_tx.send(AppCommand::ConfirmLiveRegion(LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 120.0,
+        }))?;
+        let mut initial_blocks = false;
+        for _ in 0..24 {
+            tokio::time::advance(std::time::Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                if matches!(ev, UiEvent::LiveBlocksUpdated { .. }) {
+                    initial_blocks = true;
+                }
+            }
+            if initial_blocks {
+                break;
+            }
+        }
+        assert!(initial_blocks);
+        assert_eq!(translator.call_count(), 1);
+        while ui_rx.try_recv().is_ok() {}
+
+        let mut updated = AppConfig::default();
+        updated.live.display_mode = LiveDisplayMode::FloatingPanel;
+        updated.live.target_lang = "en".to_owned();
+        cmd_tx.send(AppCommand::SaveSettings(updated))?;
+
+        let mut restarted_mode = None;
+        let mut saw_new_blocks = false;
+        for _ in 0..24 {
+            tokio::time::advance(std::time::Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                match ev {
+                    UiEvent::LiveSessionStarted { display_mode, .. } => {
+                        restarted_mode = Some(display_mode);
+                    }
+                    UiEvent::LiveBlocksUpdated { blocks, .. } if !blocks.is_empty() => {
+                        saw_new_blocks = true;
+                    }
+                    _ => {}
+                }
+            }
+            if restarted_mode.is_some() && saw_new_blocks {
+                break;
+            }
+        }
+
+        assert_eq!(restarted_mode, Some(LiveDisplayMode::FloatingPanel));
+        assert!(
+            saw_new_blocks,
+            "restarted Live session should emit new blocks"
+        );
+        assert!(
+            translator.call_count() >= 2,
+            "restarted Live session should re-run pipeline with updated config"
+        );
+
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn english_ui_language_localizes_controller_error_and_warning_messages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_core::types::UiLanguage;
+
+        struct FailingSecretStore;
+        impl SecretStore for FailingSecretStore {
+            fn get_secret(&self, _slot: SecretSlot) -> Result<Option<String>, PlatformError> {
+                Err(PlatformError::SecretStoreFailed(
+                    "keyring locked".to_owned(),
+                ))
+            }
+
+            fn set_secret(&self, _slot: SecretSlot, _value: &str) -> Result<(), PlatformError> {
+                Ok(())
+            }
+
+            fn delete_secret(&self, _slot: SecretSlot) -> Result<(), PlatformError> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::TempDir::new()?;
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(Vec::new()));
+        let translator = Arc::new(TestCountingTranslator::new());
+
+        let mut services = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+        );
+        services.secrets = Arc::new(FailingSecretStore);
+        let pack_dir = services
+            .model_store
+            .pack_dir(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::create_dir_all(&pack_dir)?;
+        let paths = services
+            .model_store
+            .pack_paths(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::write(&paths.det, b"det")?;
+        std::fs::write(&paths.rec, b"rec")?;
+        std::fs::write(&paths.dict, b"dict")?;
+        let mut initial_cfg = AppConfig {
+            ui_language: UiLanguage::English,
+            onboarding_completed: true,
+            ..AppConfig::default()
+        };
+        initial_cfg.translate.provider = "gemini".to_owned();
+        services.config_store.save(&initial_cfg)?;
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        // 1. ConfirmLiveRegion without active capture -> English toast.
+        cmd_tx.send(AppCommand::ConfirmLiveRegion(LogicalRect {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 80.0,
+        }))?;
+        // 2. ToggleLiveTranslate + empty ConfirmLiveRegion -> English invalid-region toast.
+        cmd_tx.send(AppCommand::ToggleLiveTranslate)?;
+        cmd_tx.send(AppCommand::ConfirmLiveRegion(LogicalRect {
+            x: 10.0,
+            y: 10.0,
+            width: 0.0,
+            height: 0.0,
+        }))?;
+        // 3. SelectLiveWindow (stub ScreenCapturer fails capture_window) -> English toast.
+        cmd_tx.send(AppCommand::SelectLiveWindow(42))?;
+        // 4. RunQuickTranslate without active capture -> English ShowCardError.
+        cmd_tx.send(AppCommand::RunQuickTranslate(LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 40.0,
+        }))?;
+        // 5. SaveSettings with keyring-backed provider on failing secret store -> English warnings.
+        cmd_tx.send(AppCommand::SaveSettings(initial_cfg))?;
+
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+
+        let mut messages = Vec::new();
+        while let Ok(ev) = ui_rx.try_recv() {
+            match ev {
+                UiEvent::ShowToast { message } | UiEvent::ShowCardError { message } => {
+                    messages.push(message);
+                }
+                _ => {}
+            }
+        }
+
+        assert!(
+            messages.len() >= 5,
+            "expected at least 5 error/warning messages, got {messages:?}"
+        );
+        for msg in &messages {
+            assert!(
+                msg.is_ascii(),
+                "expected English-only ASCII message when ui_language == English, got: {msg}"
+            );
+        }
+        let missing_en = missing_model_pack_message(
+            UiLanguage::English,
+            OcrLanguagePack::CjkEn,
+            OcrModelTier::Mobile,
+        );
+        assert!(missing_en.is_ascii() && missing_en.contains("not found"));
+        Ok(())
     }
 }

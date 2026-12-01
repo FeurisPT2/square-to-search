@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use oar_ocr::core::config::{OrtExecutionProvider, OrtSessionConfig};
@@ -37,6 +37,25 @@ pub trait OcrEngine: Send + Sync {
         pack: OcrLanguagePack,
         tier: OcrModelTier,
     ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>>;
+
+    /// Runs text detection and recognition on a captured RGBA frame, optionally downscaling
+    /// frames whose longest edge exceeds `max_dim` before OCR and rescaling returned bounding
+    /// boxes back to original frame coordinates.
+    fn recognize_with_max_dim<'a>(
+        &'a self,
+        frame: &'a CaptureFrame,
+        pack: OcrLanguagePack,
+        tier: OcrModelTier,
+        _max_dim: Option<u32>,
+    ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+        self.recognize(frame, pack, tier)
+    }
+
+    /// Updates the execution device (`Auto` / `Cpu` / `DirectMl`) and clears cached sessions so
+    /// subsequent OCR passes pick up the newly selected device without restarting.
+    fn reconfigure_device<'a>(&'a self, _device: ExecutionDevice) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// A loaded synchronous OCR session whose drop releases ONNX Runtime memory.
@@ -56,6 +75,9 @@ pub trait OcrSessionFactory: Send + Sync + 'static {
         pack: OcrLanguagePack,
         tier: OcrModelTier,
     ) -> Result<Self::Session, OcrError>;
+
+    /// Updates the factory's execution device preference for future [`Self::load_session`] calls.
+    fn set_device(&self, _device: ExecutionDevice) {}
 }
 
 /// Loaded `oar-ocr` ONNX Runtime pipeline session.
@@ -89,14 +111,17 @@ impl OcrSession for OarOcrSession {
 #[derive(Debug, Clone)]
 pub struct OarOcrEngine {
     store: ModelStore,
-    device: ExecutionDevice,
+    device: Arc<RwLock<ExecutionDevice>>,
 }
 
 impl OarOcrEngine {
     /// Creates an engine reading installed packs from `store` and executing on `device`.
     #[must_use]
-    pub const fn new(store: ModelStore, device: ExecutionDevice) -> Self {
-        Self { store, device }
+    pub fn new(store: ModelStore, device: ExecutionDevice) -> Self {
+        Self {
+            store,
+            device: Arc::new(RwLock::new(device)),
+        }
     }
 
     /// Returns the configured model store.
@@ -105,10 +130,21 @@ impl OarOcrEngine {
         &self.store
     }
 
-    /// Returns the configured execution device preference.
+    /// Returns the currently configured execution device preference.
     #[must_use]
-    pub const fn device(&self) -> ExecutionDevice {
-        self.device
+    pub fn device(&self) -> ExecutionDevice {
+        match self.device.read() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    /// Updates the execution device preference shared across clones of this engine.
+    pub fn set_device(&self, device: ExecutionDevice) {
+        match self.device.write() {
+            Ok(mut guard) => *guard = device,
+            Err(poisoned) => *poisoned.into_inner() = device,
+        }
     }
 
     fn build_pipeline(paths: &PackFilePaths, config: OrtSessionConfig) -> Result<OAROCR, OcrError> {
@@ -116,6 +152,30 @@ impl OarOcrEngine {
             .ort_session(config)
             .build()
             .map_err(|err| OcrError::InferenceFailed(err.to_string()))
+    }
+
+    fn recognize_inner<'a>(
+        &'a self,
+        frame: &'a CaptureFrame,
+        pack: OcrLanguagePack,
+        tier: OcrModelTier,
+        max_dim: Option<u32>,
+    ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+        Box::pin(async move {
+            let rgb = capture_frame_to_rgb_image(frame)?;
+            let orig_w = rgb.width();
+            let orig_h = rgb.height();
+            let engine = self.clone();
+
+            tokio::task::spawn_blocking(move || {
+                let session = engine.load_session(pack, tier)?;
+                let (scaled_rgb, scale_x, scale_y) = downscale_rgb_if_needed(rgb, max_dim);
+                let lines = session.recognize_rgb(scaled_rgb)?;
+                Ok(rescale_ocr_lines(lines, scale_x, scale_y, orig_w, orig_h))
+            })
+            .await
+            .map_err(|err| OcrError::InferenceFailed(format!("OCR worker task failed: {err}")))?
+        })
     }
 }
 
@@ -131,18 +191,19 @@ impl OcrSessionFactory for OarOcrEngine {
             return Err(OcrError::ModelNotInstalled(pack, tier));
         }
 
+        let device = self.device();
         let paths = self.store.pack_paths(pack, tier);
-        let primary_cfg = build_ort_session_config(self.device);
+        let primary_cfg = build_ort_session_config(device);
 
         let pipeline = match Self::build_pipeline(&paths, primary_cfg) {
             Ok(pipeline) => pipeline,
-            Err(primary_err) if self.device != ExecutionDevice::Cpu => {
+            Err(primary_err) if device != ExecutionDevice::Cpu => {
                 // On Windows, DirectML initialization can fail on headless/unsupported GPUs;
                 // fall back gracefully to CPU execution instead of failing OCR outright.
                 tracing::warn!(
                     ?pack,
                     ?tier,
-                    device = ?self.device,
+                    ?device,
                     error = %primary_err,
                     "primary OCR execution provider failed; falling back to CPU"
                 );
@@ -152,8 +213,12 @@ impl OcrSessionFactory for OarOcrEngine {
             Err(err) => return Err(err),
         };
 
-        tracing::info!(?pack, ?tier, device = ?self.device, "loaded PP-OCRv5 session");
+        tracing::info!(?pack, ?tier, ?device, "loaded PP-OCRv5 session");
         Ok(OarOcrSession { pipeline })
+    }
+
+    fn set_device(&self, device: ExecutionDevice) {
+        OarOcrEngine::set_device(self, device);
     }
 }
 
@@ -164,16 +229,22 @@ impl OcrEngine for OarOcrEngine {
         pack: OcrLanguagePack,
         tier: OcrModelTier,
     ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
-        Box::pin(async move {
-            let rgb = capture_frame_to_rgb_image(frame)?;
-            let engine = self.clone();
+        self.recognize_inner(frame, pack, tier, None)
+    }
 
-            tokio::task::spawn_blocking(move || {
-                let session = engine.load_session(pack, tier)?;
-                session.recognize_rgb(rgb)
-            })
-            .await
-            .map_err(|err| OcrError::InferenceFailed(format!("OCR worker task failed: {err}")))?
+    fn recognize_with_max_dim<'a>(
+        &'a self,
+        frame: &'a CaptureFrame,
+        pack: OcrLanguagePack,
+        tier: OcrModelTier,
+        max_dim: Option<u32>,
+    ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+        self.recognize_inner(frame, pack, tier, max_dim)
+    }
+
+    fn reconfigure_device<'a>(&'a self, device: ExecutionDevice) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.set_device(device);
         })
     }
 }
@@ -319,6 +390,39 @@ impl<B: OcrSessionFactory> IdleManagedOcrEngine<B> {
         entry.last_used = Instant::now();
         Ok(Arc::clone(&entry.session))
     }
+
+    fn recognize_inner<'a>(
+        &'a self,
+        frame: &'a CaptureFrame,
+        pack: OcrLanguagePack,
+        tier: OcrModelTier,
+        max_dim: Option<u32>,
+    ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+        Box::pin(async move {
+            let rgb = capture_frame_to_rgb_image(frame)?;
+            let orig_w = rgb.width();
+            let orig_h = rgb.height();
+            let session = self.get_or_load_session(pack, tier).await?;
+
+            let lines = tokio::task::spawn_blocking(move || {
+                let (scaled_rgb, scale_x, scale_y) = downscale_rgb_if_needed(rgb, max_dim);
+                let lines = session.recognize_rgb(scaled_rgb)?;
+                Ok::<_, OcrError>(rescale_ocr_lines(lines, scale_x, scale_y, orig_w, orig_h))
+            })
+            .await
+            .map_err(|err| {
+                OcrError::InferenceFailed(format!("OCR inference task failed: {err}"))
+            })??;
+
+            // Refresh `last_used` after inference finishes so inference time does not eat into idle budget.
+            let mut guard = self.sessions.lock().await;
+            if let Some(entry) = guard.get_mut(&(pack, tier)) {
+                entry.last_used = Instant::now();
+            }
+
+            Ok(lines)
+        })
+    }
 }
 
 impl<B: OcrSessionFactory> OcrEngine for IdleManagedOcrEngine<B> {
@@ -328,23 +432,28 @@ impl<B: OcrSessionFactory> OcrEngine for IdleManagedOcrEngine<B> {
         pack: OcrLanguagePack,
         tier: OcrModelTier,
     ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+        self.recognize_inner(frame, pack, tier, None)
+    }
+
+    fn recognize_with_max_dim<'a>(
+        &'a self,
+        frame: &'a CaptureFrame,
+        pack: OcrLanguagePack,
+        tier: OcrModelTier,
+        max_dim: Option<u32>,
+    ) -> BoxFuture<'a, Result<Vec<OcrLine>, OcrError>> {
+        self.recognize_inner(frame, pack, tier, max_dim)
+    }
+
+    fn reconfigure_device<'a>(&'a self, device: ExecutionDevice) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            let rgb = capture_frame_to_rgb_image(frame)?;
-            let session = self.get_or_load_session(pack, tier).await?;
-
-            let lines = tokio::task::spawn_blocking(move || session.recognize_rgb(rgb))
-                .await
-                .map_err(|err| {
-                    OcrError::InferenceFailed(format!("OCR inference task failed: {err}"))
-                })??;
-
-            // Refresh `last_used` after inference finishes so inference time does not eat into idle budget.
-            let mut guard = self.sessions.lock().await;
-            if let Some(entry) = guard.get_mut(&(pack, tier)) {
-                entry.last_used = Instant::now();
-            }
-
-            Ok(lines)
+            self.backend.set_device(device);
+            let unloaded = self.unload_all().await;
+            tracing::info!(
+                ?device,
+                unloaded,
+                "reconfigured OCR execution device and cleared cached sessions"
+            );
         })
     }
 }
@@ -422,6 +531,88 @@ pub(crate) fn capture_frame_to_rgb_image(
     image::RgbImage::from_raw(frame.width, frame.height, rgb).ok_or_else(|| {
         OcrError::InferenceFailed("failed to construct RGB image from capture frame".to_owned())
     })
+}
+
+/// Downscales `rgb` with [`image::imageops::FilterType::Triangle`] when `max_dim` is `Some(limit)`
+/// (`limit > 0`) and `max(width, height) > limit`, returning `(scaled_rgb, scale_x, scale_y)` where
+/// `scale_x` and `scale_y` map downscaled coordinates back to the original image dimensions.
+#[must_use]
+pub fn downscale_rgb_if_needed(
+    rgb: image::RgbImage,
+    max_dim: Option<u32>,
+) -> (image::RgbImage, f32, f32) {
+    let Some(limit) = max_dim.filter(|&d| d > 0) else {
+        return (rgb, 1.0, 1.0);
+    };
+
+    let (orig_w, orig_h) = rgb.dimensions();
+    let max_edge = orig_w.max(orig_h);
+    if max_edge <= limit || orig_w == 0 || orig_h == 0 {
+        return (rgb, 1.0, 1.0);
+    }
+
+    let limit_f = f64::from(limit);
+    let max_edge_f = f64::from(max_edge);
+    let new_w = ((f64::from(orig_w) * limit_f) / max_edge_f)
+        .round()
+        .clamp(1.0, limit_f) as u32;
+    let new_h = ((f64::from(orig_h) * limit_f) / max_edge_f)
+        .round()
+        .clamp(1.0, limit_f) as u32;
+
+    let resized =
+        image::imageops::resize(&rgb, new_w, new_h, image::imageops::FilterType::Triangle);
+    let scale_x = (f64::from(orig_w) / f64::from(new_w)) as f32;
+    let scale_y = (f64::from(orig_h) / f64::from(new_h)) as f32;
+    (resized, scale_x, scale_y)
+}
+
+/// Rescales OCR bounding boxes from downscaled coordinates back into original frame pixels,
+/// clamped to `[0, orig_w]` and `[0, orig_h]`.
+#[must_use]
+pub fn rescale_ocr_lines(
+    mut lines: Vec<OcrLine>,
+    scale_x: f32,
+    scale_y: f32,
+    orig_w: u32,
+    orig_h: u32,
+) -> Vec<OcrLine> {
+    if (scale_x - 1.0).abs() <= f32::EPSILON && (scale_y - 1.0).abs() <= f32::EPSILON {
+        return lines;
+    }
+
+    let sx = if scale_x.is_finite() && scale_x > 0.0 {
+        f64::from(scale_x)
+    } else {
+        1.0
+    };
+    let sy = if scale_y.is_finite() && scale_y > 0.0 {
+        f64::from(scale_y)
+    } else {
+        1.0
+    };
+    let max_w = f64::from(orig_w);
+    let max_h = f64::from(orig_h);
+
+    for line in &mut lines {
+        let x0 = (f64::from(line.bbox.x) * sx).round().clamp(0.0, max_w) as u32;
+        let y0 = (f64::from(line.bbox.y) * sy).round().clamp(0.0, max_h) as u32;
+        let x1 = (f64::from(line.bbox.x.saturating_add(line.bbox.width)) * sx)
+            .round()
+            .clamp(0.0, max_w) as u32;
+        let y1 = (f64::from(line.bbox.y.saturating_add(line.bbox.height)) * sy)
+            .round()
+            .clamp(0.0, max_h) as u32;
+
+        line.bbox = PhysicalRect {
+            x: x0,
+            y: y0,
+            width: x1.saturating_sub(x0),
+            height: y1.saturating_sub(y0),
+        };
+    }
+
+    lines
 }
 
 /// Maps a single `oar-ocr` [`TextRegion`] into an [`OcrLine`] with physical bounds clamped to the
@@ -708,6 +899,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconfigure_device_updates_backend_and_unloads_cached_sessions() -> TestResult {
+        let tmp = TempDir::new()?;
+        let store = ModelStore::new(tmp.path().to_path_buf());
+        let engine = OarOcrEngine::new(store, ExecutionDevice::Auto);
+        let cloned = engine.clone();
+        assert_eq!(engine.device(), ExecutionDevice::Auto);
+        engine.reconfigure_device(ExecutionDevice::Cpu).await;
+        assert_eq!(engine.device(), ExecutionDevice::Cpu);
+        assert_eq!(cloned.device(), ExecutionDevice::Cpu);
+
+        let (factory, _, drop_count) = FakeSessionFactory::new();
+        let managed: Arc<dyn OcrEngine> = Arc::new(IdleManagedOcrEngine::new(factory));
+        let _ = managed
+            .recognize(
+                &sample_frame(),
+                OcrLanguagePack::CjkEn,
+                OcrModelTier::Mobile,
+            )
+            .await?;
+        managed.reconfigure_device(ExecutionDevice::DirectMl).await;
+        assert_eq!(drop_count.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn oar_ocr_engine_returns_model_not_installed_when_pack_missing() -> TestResult {
         let tmp = TempDir::new()?;
         let store = ModelStore::new(tmp.path().to_path_buf());
@@ -894,5 +1110,74 @@ mod tests {
                 vec![OrtExecutionProvider::CPU]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn downscale_prep_and_bbox_rescale_preserve_original_coordinates() -> TestResult {
+        // 2560x1440 frame with max_dim = Some(1280) scales down to 1280x720 (2.0x factor).
+        let large = image::RgbImage::new(2560, 1440);
+        let (scaled, scale_x, scale_y) = downscale_rgb_if_needed(large, Some(1280));
+        assert_eq!(scaled.dimensions(), (1280, 720));
+        assert!((scale_x - 2.0).abs() < 1e-4);
+        assert!((scale_y - 2.0).abs() < 1e-4);
+
+        let lines = vec![OcrLine {
+            bbox: PhysicalRect {
+                x: 100,
+                y: 50,
+                width: 200,
+                height: 40,
+            },
+            text: "こんにちは".to_owned(),
+            confidence: 0.96,
+            is_vertical: false,
+        }];
+        let rescaled = rescale_ocr_lines(lines, scale_x, scale_y, 2560, 1440);
+        assert_eq!(
+            rescaled[0].bbox,
+            PhysicalRect {
+                x: 200,
+                y: 100,
+                width: 400,
+                height: 80,
+            }
+        );
+
+        // Frames <= max_dim undergo no resize and keep 1.0 scale.
+        let small = image::RgbImage::new(1280, 720);
+        let (unchanged, sx_small, sy_small) = downscale_rgb_if_needed(small, Some(1280));
+        assert_eq!(unchanged.dimensions(), (1280, 720));
+        assert_eq!(sx_small, 1.0);
+        assert_eq!(sy_small, 1.0);
+
+        // End-to-end check through IdleManagedOcrEngine::recognize_with_max_dim.
+        let (factory, _, _) = FakeSessionFactory::new();
+        let engine: Arc<dyn OcrEngine> = Arc::new(IdleManagedOcrEngine::new(factory));
+        let large_frame = CaptureFrame {
+            width: 2560,
+            height: 1440,
+            scale_factor: 1.0,
+            rgba: vec![200; 2560 * 1440 * 4],
+        };
+        let detected = engine
+            .recognize_with_max_dim(
+                &large_frame,
+                OcrLanguagePack::CjkEn,
+                OcrModelTier::Mobile,
+                Some(1280),
+            )
+            .await?;
+        assert_eq!(detected.len(), 1);
+        assert_eq!(
+            detected[0].bbox,
+            PhysicalRect {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            }
+        );
+
+        Ok(())
     }
 }

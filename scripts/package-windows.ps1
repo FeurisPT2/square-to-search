@@ -4,9 +4,9 @@
 
 .DESCRIPTION
     Builds `sts-app` in release mode (unless -SkipBuild is passed), stages `sts-app.exe`,
-    `README.md`, and dereferenced runtime DLLs (notably resolving the `DirectML.dll` symlink),
-    enforces the Decision 3A zero-CUDA DLL check, and writes `square-to-search-windows-x64.zip`
-    plus its `.sha256` checksum file.
+    `README.md`, `install-windows.ps1`, `uninstall-windows.ps1`, and dereferenced runtime DLLs
+    (notably resolving the `DirectML.dll` symlink), enforces the Decision 3A zero-CUDA DLL check,
+    and writes `square-to-search-windows-x64.zip` plus its `.sha256` checksum file.
 #>
 [CmdletBinding()]
 param(
@@ -45,8 +45,8 @@ $zipFileName = "$packageName.zip"
 $zipPath = Join-Path $resolvedOutDir $zipFileName
 $shaPath = "$zipPath.sha256"
 
-# Decision 3A: never bundle CUDA/cuDNN/cuBLAS/cuFFT/cuRAND/cuSOLVER/cuSPARSE/NCCL/NVRTC DLLs.
-$cudaDllPattern = '(cuda|cudnn|cublas|cufft|curand|cusolver|cusparse|nccl|nvrtc)'
+# Decision 3A: never bundle CUDA/cuDNN/cuBLAS/cuFFT/cuRAND/cuSOLVER/cuSPARSE/NCCL/NVRTC/TensorRT DLLs.
+$cudaDllPattern = '(cuda|cudnn|cublas|cufft|curand|cusolver|cusparse|nccl|nvrtc|nvinfer|onnxruntime_providers_cuda|onnxruntime_providers_tensorrt)'
 
 function Assert-NoCudaDlls {
     param(
@@ -168,6 +168,16 @@ try {
         throw "README.md not found at repository root: '$readmePath'."
     }
 
+    $installScriptPath = Join-Path $scriptDir "install-windows.ps1"
+    if (-not (Test-Path -LiteralPath $installScriptPath)) {
+        throw "install-windows.ps1 not found at '$installScriptPath'."
+    }
+
+    $uninstallScriptPath = Join-Path $scriptDir "uninstall-windows.ps1"
+    if (-not (Test-Path -LiteralPath $uninstallScriptPath)) {
+        throw "uninstall-windows.ps1 not found at '$uninstallScriptPath'."
+    }
+
     $directMlSrc = Join-Path $releaseDir "DirectML.dll"
     if (-not (Test-Path -LiteralPath $directMlSrc)) {
         throw "Required runtime DLL not found in release output: '$directMlSrc'."
@@ -184,6 +194,8 @@ try {
 
     Copy-DereferencedFile -SourcePath $exePath -DestinationPath (Join-Path $stageDir "sts-app.exe")
     Copy-DereferencedFile -SourcePath $readmePath -DestinationPath (Join-Path $stageDir "README.md")
+    Copy-DereferencedFile -SourcePath $installScriptPath -DestinationPath (Join-Path $stageDir "install-windows.ps1")
+    Copy-DereferencedFile -SourcePath $uninstallScriptPath -DestinationPath (Join-Path $stageDir "uninstall-windows.ps1")
 
     # Stage DirectML.dll and all other non-CUDA runtime DLLs next to sts-app.exe, resolving symlinks.
     $runtimeDlls = @(Get-ChildItem -LiteralPath $releaseDir -Filter "*.dll" -Force | Where-Object { -not $_.PSIsContainer })

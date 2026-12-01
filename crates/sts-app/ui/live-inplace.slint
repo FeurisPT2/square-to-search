@@ -1,7 +1,38 @@
 import { AppState, Theme } from "globals.slint";
 
+component BubbleTextLayer inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color;
+    in property <string> family;
+    in property <int> weight;
+    in property <bool> italic;
+    in property <length> size;
+
+    VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+
+        Text {
+            text: root.text;
+            color: root.text-color;
+            font-family: root.family;
+            font-weight: root.weight;
+            font-italic: root.italic;
+            font-size: root.size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+        }
+    }
+}
+
 export component LiveInPlaceWindow inherits Window {
-    title: "Square to Search — Live Overlay";
+    title: AppState.is-english ? "Square to Search — Live Overlay" : "Square to Search — Phủ đè trực tiếp";
     no-frame: true;
     background: #00000000;
     always-on-top: true;
@@ -12,34 +43,60 @@ export component LiveInPlaceWindow inherits Window {
 
     if AppState.live-overlay-visible : Rectangle {
         for block in AppState.live-blocks : Rectangle {
+            private property <bool> has-backdrop: block.backdrop-mode != "solid-fill" && block.backdrop-image.width > 0;
+            private property <int> resolved-weight: block.font-weight > 0 ? block.font-weight : 600;
+            private property <length> resolved-size: max(8px, block.font-size);
+
             x: block.x;
             y: block.y;
             width: max(24px, block.width);
             height: max(20px, block.height);
-            border-radius: min(Theme.radius-md, min(self.width, self.height) * 0.22);
-            background: block.bg-color.with-alpha(root.box-alpha);
-            border-width: 1px;
-            border-color: block.text-color.with-alpha(0.14 * root.box-alpha);
+            border-radius: self.has-backdrop ? 0px : min(Theme.radius-md, min(self.width, self.height) * 0.22);
+            background: self.has-backdrop ? #00000000 : block.bg-color.with-alpha(root.box-alpha);
+            border-width: self.has-backdrop ? 0px : 1px;
+            border-color: self.has-backdrop ? #00000000 : block.text-color.with-alpha(0.14 * root.box-alpha);
             clip: true;
 
-            VerticalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                padding-top: 5px;
-                padding-bottom: 5px;
+            if self.has-backdrop : Image {
+                x: 0px;
+                y: 0px;
+                width: block.width;
+                height: block.height;
+                source: block.backdrop-image;
+                image-fit: fill;
+            }
 
-                Text {
+            if block.has-stroke : Rectangle {
+                private property <length> off: block.stroke-width.clamp(0.8px, 3.2px);
+
+                for dir in [
+                    { dx: 0.0, dy: -1.0 },
+                    { dx: 0.7071, dy: -0.7071 },
+                    { dx: 1.0, dy: 0.0 },
+                    { dx: 0.7071, dy: 0.7071 },
+                    { dx: 0.0, dy: 1.0 },
+                    { dx: -0.7071, dy: 0.7071 },
+                    { dx: -1.0, dy: 0.0 },
+                    { dx: -0.7071, dy: -0.7071 },
+                ] : BubbleTextLayer {
+                    x: dir.dx * parent.off;
+                    y: dir.dy * parent.off;
                     text: block.translated-text;
-                    color: block.text-color;
-                    font-size: max(8px, block.font-size);
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-stretch: 1;
+                    text-color: block.stroke-color;
+                    family: block.font-family;
+                    weight: block.font-weight > 0 ? block.font-weight : 600;
+                    italic: block.font-italic;
+                    size: max(8px, block.font-size);
                 }
+            }
+
+            BubbleTextLayer {
+                text: block.translated-text;
+                text-color: block.text-color;
+                family: block.font-family;
+                weight: parent.resolved-weight;
+                italic: block.font-italic;
+                size: parent.resolved-size;
             }
         }
     }

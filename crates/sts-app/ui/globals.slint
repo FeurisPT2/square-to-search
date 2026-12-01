@@ -23,6 +23,14 @@ export struct LiveTranslatedBlockRow {
     bg-color: color,
     text-color: color,
     font-size: length,
+    backdrop-image: image,
+    backdrop-mode: string,
+    font-family: string,
+    font-weight: int,
+    font-italic: bool,
+    has-stroke: bool,
+    stroke-color: color,
+    stroke-width: length,
 }
 
 export global Theme {
@@ -148,6 +156,22 @@ export global AppState {
     in-out property <string> starter-status-text: "Sẵn sàng tải gói PP-OCRv5 mobile (CJK + EN) (~25 MB) có kiểm tra SHA-256.";
     in-out property <string> starter-error-text: "";
 
+    // --- MainWindow Greeting & Hub state ---
+    in-out property <bool> show-onboarding: false;
+    in-out property <int> onboarding-step: 0;
+    in-out property <string> onboarding-profile: "manga";
+    in-out property <bool> is-english: false;
+    in-out property <bool> start-minimized-to-tray: false;
+    in-out property <int> live-backdrop-mode-index: 0;
+    in-out property <bool> live-auto-match-font: true;
+    in-out property <int> live-ocr-mode-index: 0;
+    in-out property <int> live-max-ocr-dim-index: 1;
+    // Active backdrop mode identifier: "erase" | "blur" | "solid-fill"
+    in-out property <string> live-backdrop-mode-id: "erase";
+    in-out property <string> hotkey-status-summary: "Tất cả phím tắt đã sẵn sàng";
+    in-out property <string> ocr-readiness-summary: "OCR cục bộ: Đã cài (CJK + EN)";
+    in-out property <string> ai-readiness-summary: "Dịch & AI: Dịch miễn phí (Google/Bing)";
+
     // --- Settings Window state (5 tabs: 0=Chung, 1=Live Translate, 2=OCR & Models, 3=Dịch & AI, 4=Tìm ảnh) ---
     in-out property <int> settings-active-tab: 0;
     in-out property <string> settings-save-status: "";
@@ -259,6 +283,13 @@ export global AppState {
             bg-color: #ffffff,
             text-color: #111827,
             font-size: 14px,
+            backdrop-mode: "solid-fill",
+            font-family: "Mali",
+            font-weight: 700,
+            font-italic: false,
+            has-stroke: false,
+            stroke-color: #00000000,
+            stroke-width: 0px,
         },
         {
             index: 2,
@@ -270,7 +301,14 @@ export global AppState {
             translated-text: "Không thể nào… Đây mới thực sự là sức mạnh thật của hắn sao!?",
             bg-color: #141824,
             text-color: #f8fafc,
-            font-size: 13.5px,
+            font-size: 14px,
+            backdrop-mode: "solid-fill",
+            font-family: "Be Vietnam Pro",
+            font-weight: 700,
+            font-italic: false,
+            has-stroke: true,
+            stroke-color: #020617,
+            stroke-width: 1.8px,
         },
         {
             index: 3,
@@ -282,7 +320,14 @@ export global AppState {
             translated-text: "Không sao đâu, tôi sẽ bọc hậu cho cậu. Cứ nhìn thẳng về phía trước mà chạy đi.",
             bg-color: #f8f5ef,
             text-color: #111827,
-            font-size: 13px,
+            font-size: 13.5px,
+            backdrop-mode: "solid-fill",
+            font-family: "Noto Serif",
+            font-weight: 400,
+            font-italic: true,
+            has-stroke: false,
+            stroke-color: #00000000,
+            stroke-width: 0px,
         },
     ];
 }
@@ -305,6 +350,15 @@ export global AppActions {
     callback delete-model-pack(string, string);
     callback import-offline-model(string, string);
 
+    // Greeting & MainWindow hub actions
+    callback complete-onboarding(bool);
+    callback apply-onboarding-profile(string);
+    callback reopen-onboarding();
+    callback launch-square-to-search();
+    callback launch-live-translate();
+    callback update-live-quick-prefs(int, bool, int);
+    callback quit-app();
+
     // Live Translate actions
     callback live-confirm-region(length, length, length, length);
     callback live-toggle-pause();
@@ -313,6 +367,8 @@ export global AppActions {
     callback live-reselect-region();
     callback live-stop();
     callback live-copy-block(string);
+    callback live-cycle-backdrop();
+    callback live-toggle-auto-font();
 
     // Ask AI streaming & BYOK OS Keyring actions
     callback submit-ask-ai(string);

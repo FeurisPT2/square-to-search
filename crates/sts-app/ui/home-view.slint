@@ -1,0 +1,652 @@
+import { Switch } from "std-widgets.slint";
+import { AppActions, AppState, Theme } from "globals.slint";
+
+component HomeActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: true;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: root.danger
+        ? (ta.has-hover ? Theme.hud-danger-hover : Theme.danger)
+        : root.primary
+        ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
+        : (ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface-subtle);
+    border-width: 1px;
+    border-color: root.danger ? Theme.danger
+        : root.primary ? Theme.accent
+        : Theme.border;
+
+    animate background { duration: 150ms; }
+    animate border-color { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.primary || root.danger ? Theme.on-accent : Theme.text-primary;
+            font-size: Theme.font-sm;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HomeQuickPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: Theme.radius-sm;
+    background: root.selected ? Theme.accent : (ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface-subtle);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+
+    animate background { duration: 150ms; }
+    animate border-color { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.on-accent : Theme.text-primary;
+            font-size: Theme.font-xs;
+            font-weight: root.selected ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ReadinessItem inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <bool> healthy: true;
+    callback clicked();
+
+    border-radius: Theme.radius-sm;
+    background: ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface-subtle;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    animate background { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: Theme.space-3;
+        padding-right: Theme.space-3;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: Theme.space-2;
+
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.healthy ? Theme.hud-success-dot : Theme.warn-border;
+            }
+        }
+
+        Text {
+            text: root.title;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            font-weight: 600;
+            vertical-alignment: center;
+            width: 86px;
+        }
+
+        Text {
+            text: root.value;
+            color: Theme.text-primary;
+            font-size: Theme.font-xs;
+            font-weight: 500;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+
+        Text {
+            text: "→";
+            color: ta.has-hover ? Theme.accent-text : Theme.text-muted;
+            font-size: Theme.font-xs;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component HomeView inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    // 1. Two equal-width primary launch cards
+    HorizontalLayout {
+        spacing: Theme.space-3;
+
+        // Card 1: Square to Search
+        Rectangle {
+            width: (parent.width - Theme.space-3) / 2;
+            border-radius: Theme.radius-md;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: Theme.space-3;
+                spacing: 8px;
+                alignment: space-between;
+
+                VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        alignment: space-between;
+
+                        snip-badge-rect := Rectangle {
+                            width: snip-badge.preferred-width;
+                            height: 20px;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.accent-soft;
+                            border-width: 1px;
+                            border-color: Theme.accent-border;
+
+                            snip-badge := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: AppState.is-english ? "SNIP & AI" : "QUÉT VÙNG";
+                                    color: Theme.accent-text;
+                                    font-size: 0.65rem;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: min(116px, min(hk1-badge.preferred-width, max(40px, parent.width - snip-badge-rect.width - Theme.space-2)));
+                            height: 20px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-surface-subtle;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            hk1-badge := HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 7px;
+                                alignment: center;
+
+                                Text {
+                                    text: AppState.hotkey-square-to-search;
+                                    color: Theme.text-secondary;
+                                    font-size: 0.68rem;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: AppState.is-english ? "Square to Search" : "Quét vùng màn hình";
+                        color: Theme.text-primary;
+                        font-size: 15px;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        text: AppState.is-english
+                            ? "Freeze screen & draw a square to search visually, copy text, translate, or ask AI."
+                            : "Đóng băng màn hình & kéo khung vuông để tìm ảnh, chép chữ, dịch nhanh hoặc Hỏi AI.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HomeActionButton {
+                    label: AppState.is-english ? "Capture Region" : "Quét ngay";
+                    clicked => { AppActions.launch-square-to-search(); }
+                }
+            }
+        }
+
+        // Card 2: Live Translate
+        Rectangle {
+            width: (parent.width - Theme.space-3) / 2;
+            border-radius: Theme.radius-md;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: AppState.live-active ? Theme.success-border : Theme.border;
+
+            VerticalLayout {
+                padding: Theme.space-3;
+                spacing: 8px;
+                alignment: space-between;
+
+                VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        alignment: space-between;
+
+                        live-badge-rect := Rectangle {
+                            width: live-badge.preferred-width;
+                            height: 20px;
+                            border-radius: Theme.radius-pill;
+                            background: AppState.live-active ? Theme.success-bg : Theme.accent-soft;
+                            border-width: 1px;
+                            border-color: AppState.live-active ? Theme.success-border : Theme.accent-border;
+
+                            live-badge := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 5px;
+                                alignment: center;
+
+                                if AppState.live-active : VerticalLayout {
+                                    alignment: center;
+
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: AppState.live-paused ? Theme.warn-border : Theme.hud-success-dot;
+                                    }
+                                }
+
+                                Text {
+                                    text: AppState.live-active
+                                        ? (AppState.live-paused
+                                            ? (AppState.is-english ? "PAUSED" : "TẠM DỪNG")
+                                            : "LIVE")
+                                        : (AppState.is-english ? "COMICS & MANGA" : "DỊCH TRUYỆN");
+                                    color: AppState.live-active ? Theme.success-text : Theme.accent-text;
+                                    font-size: 0.65rem;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: min(116px, min(hk2-badge.preferred-width, max(40px, parent.width - live-badge-rect.width - Theme.space-2)));
+                            height: 20px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-surface-subtle;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            hk2-badge := HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 7px;
+                                alignment: center;
+
+                                Text {
+                                    text: AppState.hotkey-toggle-live;
+                                    color: Theme.text-secondary;
+                                    font-size: 0.68rem;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Live Translate";
+                        color: Theme.text-primary;
+                        font-size: 15px;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        text: AppState.live-active
+                            ? (AppState.live-status-text != ""
+                                ? AppState.live-status-text
+                                : (AppState.is-english
+                                    ? "Live Translate is active on your selected reading region."
+                                    : "Live Translate đang hoạt động trên vùng đọc truyện đã chọn."))
+                            : (AppState.is-english
+                                ? "Watch a manga or comic window and translate bubbles live in-place as you scroll."
+                                : "Theo dõi vùng đọc truyện và tự động dịch đè từng bóng thoại khi bạn cuộn trang.");
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HomeActionButton {
+                    label: AppState.live-active
+                        ? (AppState.is-english ? "Stop Live" : "Dừng Live")
+                        : (AppState.is-english ? "Select Region & Start" : "Chọn vùng & Bật Live");
+                    primary: !AppState.live-active;
+                    danger: AppState.live-active;
+                    clicked => {
+                        if (AppState.live-active) {
+                            AppActions.live-stop();
+                        } else {
+                            AppActions.launch-live-translate();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. System Readiness Strip
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 4px;
+
+            Text {
+                text: AppState.is-english ? "System Readiness" : "Trạng thái sẵn sàng";
+                color: Theme.text-primary;
+                font-size: Theme.font-sm;
+                font-weight: 600;
+            }
+
+            ReadinessItem {
+                title: "OCR";
+                value: AppState.ocr-readiness-summary;
+                healthy: AppState.live-ocr-mode-index == 1
+                    || (AppState.model-packs.length > 0 && AppState.model-packs[0].installed)
+                    || (AppState.model-packs.length > 1 && AppState.model-packs[1].installed)
+                    || (AppState.model-packs.length > 2 && AppState.model-packs[2].installed);
+                clicked => { AppActions.open-settings-tab(3); }
+            }
+
+            ReadinessItem {
+                title: AppState.is-english ? "Translate & AI" : "Dịch & AI";
+                value: AppState.ai-readiness-summary;
+                clicked => { AppActions.open-settings-tab(4); }
+            }
+
+            ReadinessItem {
+                title: AppState.is-english ? "Hotkeys" : "Phím tắt";
+                value: AppState.hotkey-status-summary;
+                clicked => { AppActions.open-settings-tab(1); }
+            }
+        }
+    }
+
+    // 3. Quick Live Customization Card
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.bg-surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 7px;
+
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                alignment: space-between;
+
+                Text {
+                    text: AppState.is-english
+                        ? "Quick Live Translate Customization"
+                        : "Tùy chỉnh nhanh Live Translate";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: adv-link.preferred-width;
+                    height: 22px;
+                    border-radius: Theme.radius-sm;
+                    background: adv-ta.has-hover ? Theme.accent-soft : transparent;
+
+                    adv-link := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: center;
+
+                        Text {
+                            text: AppState.is-english ? "All Live settings →" : "Mở cài đặt Live →";
+                            color: Theme.accent-text;
+                            font-size: Theme.font-xs;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    adv-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppActions.open-settings-tab(2); }
+                    }
+                }
+            }
+
+            // Backdrop Mode quick pills
+            HorizontalLayout {
+                spacing: Theme.space-3;
+
+                Text {
+                    text: AppState.is-english ? "Backdrop" : "Nền chữ";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    width: 96px;
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-2;
+
+                    HomeQuickPill {
+                        horizontal-stretch: 1;
+                        label: AppState.is-english ? "Erase Text" : "Tẩy chữ";
+                        selected: AppState.live-backdrop-mode-index == 0;
+                        clicked => {
+                            AppState.live-backdrop-mode-index = 0;
+                            AppState.live-backdrop-mode-id = "erase";
+                            AppActions.update-live-quick-prefs(0, AppState.live-auto-match-font, AppState.live-ocr-mode-index);
+                        }
+                    }
+
+                    HomeQuickPill {
+                        horizontal-stretch: 1;
+                        label: AppState.is-english ? "Frosted Blur" : "Làm mờ";
+                        selected: AppState.live-backdrop-mode-index == 1;
+                        clicked => {
+                            AppState.live-backdrop-mode-index = 1;
+                            AppState.live-backdrop-mode-id = "blur";
+                            AppActions.update-live-quick-prefs(1, AppState.live-auto-match-font, AppState.live-ocr-mode-index);
+                        }
+                    }
+
+                    HomeQuickPill {
+                        horizontal-stretch: 1;
+                        label: AppState.is-english ? "Solid Box" : "Hộp phẳng";
+                        selected: AppState.live-backdrop-mode-index == 2;
+                        clicked => {
+                            AppState.live-backdrop-mode-index = 2;
+                            AppState.live-backdrop-mode-id = "solid-fill";
+                            AppActions.update-live-quick-prefs(2, AppState.live-auto-match-font, AppState.live-ocr-mode-index);
+                        }
+                    }
+                }
+            }
+
+            // Live OCR Source quick pills
+            HorizontalLayout {
+                spacing: Theme.space-3;
+
+                Text {
+                    text: AppState.is-english ? "OCR Source" : "Nguồn OCR";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    width: 96px;
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-2;
+
+                    HomeQuickPill {
+                        horizontal-stretch: 1;
+                        label: AppState.is-english ? "Local PP-OCRv5" : "PP-OCRv5 cục bộ";
+                        selected: AppState.live-ocr-mode-index == 0;
+                        clicked => {
+                            AppState.live-ocr-mode-index = 0;
+                            AppActions.update-live-quick-prefs(AppState.live-backdrop-mode-index, AppState.live-auto-match-font, 0);
+                        }
+                    }
+
+                    HomeQuickPill {
+                        horizontal-stretch: 1;
+                        label: "Vision AI OCR";
+                        selected: AppState.live-ocr-mode-index == 1;
+                        clicked => {
+                            AppState.live-ocr-mode-index = 1;
+                            AppActions.update-live-quick-prefs(AppState.live-backdrop-mode-index, AppState.live-auto-match-font, 1);
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+
+            // Auto Match Font switch
+            HorizontalLayout {
+                spacing: Theme.space-3;
+
+                VerticalLayout {
+                    spacing: 1px;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: AppState.is-english
+                            ? "Auto Match Font & SFX Outlines"
+                            : "Tự động khớp font & viền chữ SFX";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-xs;
+                        font-weight: 600;
+                    }
+
+                    Text {
+                        text: AppState.is-english
+                            ? "Match comic lettering styles, contrast, and SFX outlines automatically."
+                            : "Tự chọn kiểu chữ truyện, độ tương phản và giữ viền SFX gốc.";
+                        color: Theme.text-muted;
+                        font-size: 0.68rem;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Switch {
+                    checked <=> AppState.live-auto-match-font;
+                    toggled => {
+                        AppActions.update-live-quick-prefs(
+                            AppState.live-backdrop-mode-index,
+                            self.checked,
+                            AppState.live-ocr-mode-index,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Replay Welcome Guide link row
+    Rectangle {
+        border-radius: Theme.radius-sm;
+        background: replay-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        animate background { duration: 150ms; }
+
+        HorizontalLayout {
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: Theme.space-2;
+
+            Text {
+                text: AppState.is-english
+                    ? "New to the shortcuts or want to change your preset?"
+                    : "Chưa quen phím tắt hoặc muốn đổi gu thiết lập?";
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: AppState.is-english ? "Replay welcome guide →" : "Mở lại hướng dẫn ban đầu →";
+                color: Theme.accent-text;
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+
+        replay-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppActions.reopen-onboarding(); }
+        }
+    }
+}

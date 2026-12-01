@@ -9,6 +9,8 @@ import {
     TextEdit,
 } from "std-widgets.slint";
 import { AppActions, AppState, ModelPackRow, Theme } from "globals.slint";
+import { HomeView } from "home-view.slint";
+import { OnboardingView } from "onboarding.slint";
 
 component NavTabItem inherits Rectangle {
     in property <string> label;
@@ -16,7 +18,7 @@ component NavTabItem inherits Rectangle {
     in property <bool> selected: false;
     callback clicked();
 
-    height: 38px;
+    height: 36px;
     border-radius: Theme.radius-sm;
     background: root.selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-surface-hover : transparent);
 
@@ -25,20 +27,20 @@ component NavTabItem inherits Rectangle {
     // Active left accent indicator bar
     if root.selected : Rectangle {
         x: 0px;
-        y: 8px;
+        y: 7px;
         width: 3px;
-        height: parent.height - 16px;
+        height: parent.height - 14px;
         border-radius: 2px;
         background: Theme.accent;
     }
 
     HorizontalLayout {
-        padding-left: 12px;
+        padding-left: 11px;
         padding-right: 10px;
         spacing: 8px;
 
         Rectangle {
-            width: 22px;
+            width: 24px;
             height: 22px;
             border-radius: 5px;
             background: root.selected ? Theme.accent : Theme.bg-surface-subtle;
@@ -47,7 +49,7 @@ component NavTabItem inherits Rectangle {
             Text {
                 text: root.tag;
                 color: root.selected ? Theme.on-accent : Theme.text-muted;
-                font-size: 0.68rem;
+                font-size: 0.66rem;
                 font-weight: 700;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -128,77 +130,52 @@ component ModelPackItem inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.space-2;
 
-            VerticalLayout {
-                spacing: 3px;
+            Text {
+                text: root.pack.display-name;
+                color: Theme.text-primary;
+                font-size: Theme.font-sm;
+                font-weight: 600;
+                vertical-alignment: center;
+                wrap: word-wrap;
                 horizontal-stretch: 1;
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-
-                    Text {
-                        text: root.pack.display-name;
-                        color: Theme.text-primary;
-                        font-size: Theme.font-sm;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    Rectangle {
-                        border-radius: Theme.radius-pill;
-                        background: Theme.bg-surface;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        width: size-lbl.preferred-width;
-                        height: size-lbl.preferred-height;
-
-                        size-lbl := HorizontalLayout {
-                            padding-left: 7px;
-                            padding-right: 7px;
-                            padding-top: 1px;
-                            padding-bottom: 1px;
-
-                            Text {
-                                text: root.pack.size-label;
-                                color: Theme.text-secondary;
-                                font-size: Theme.font-xs;
-                                font-weight: 500;
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    text: root.pack.description;
-                    color: Theme.text-muted;
-                    font-size: Theme.font-xs;
-                    wrap: word-wrap;
-                }
             }
 
             // Status pill
-            Rectangle {
-                border-radius: Theme.radius-pill;
-                background: root.pack.installed ? Theme.success-bg : Theme.bg-surface;
-                border-width: 1px;
-                border-color: root.pack.installed ? Theme.success-border : Theme.border;
-                width: st-layout.preferred-width;
-                height: st-layout.preferred-height;
+            VerticalLayout {
+                alignment: start;
 
-                st-layout := HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
+                Rectangle {
+                    border-radius: Theme.radius-pill;
+                    background: root.pack.installed ? Theme.success-bg : Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: root.pack.installed ? Theme.success-border : Theme.border;
+                    width: min(195px, st-layout.preferred-width);
+                    height: st-layout.preferred-height;
 
-                    Text {
-                        text: root.pack.status-text;
-                        color: root.pack.installed ? Theme.success-text : Theme.text-muted;
-                        font-size: Theme.font-xs;
-                        font-weight: 600;
+                    st-layout := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+
+                        Text {
+                            text: root.pack.status-text;
+                            color: root.pack.installed ? Theme.success-text : Theme.text-muted;
+                            font-size: Theme.font-xs;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
                     }
                 }
             }
+        }
+
+        Text {
+            text: root.pack.description;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
         }
 
         if root.pack.downloading : HorizontalLayout {
@@ -234,22 +211,54 @@ component ModelPackItem inherits Rectangle {
 
         HorizontalLayout {
             spacing: Theme.space-2;
-            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    border-radius: Theme.radius-pill;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    width: size-lbl.preferred-width;
+                    height: size-lbl.preferred-height;
+
+                    size-lbl := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+
+                        Text {
+                            text: root.pack.size-label;
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            font-weight: 500;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
 
             Button {
-                text: "Nhập offline...";
+                text: AppState.is-english ? "Import offline..." : "Nhập offline...";
                 enabled: !root.pack.downloading;
                 clicked => { root.import-offline(root.pack.pack-id, root.selected-tier); }
             }
 
             if root.pack.installed : Button {
-                text: "Xóa gói";
+                text: AppState.is-english ? "Remove" : "Xóa gói";
                 enabled: !root.pack.downloading;
                 clicked => { root.remove(root.pack.pack-id, root.selected-tier); }
             }
 
             if !root.pack.installed : Button {
-                text: root.pack.downloading ? "Đang tải..." : "Tải gói";
+                text: root.pack.downloading
+                    ? (AppState.is-english ? "Downloading..." : "Đang tải...")
+                    : (AppState.is-english ? "Download pack" : "Tải gói");
                 primary: true;
                 enabled: !root.pack.downloading;
                 clicked => { root.download(root.pack.pack-id, root.selected-tier); }
@@ -302,7 +311,9 @@ component ApiKeyRow inherits Rectangle {
                     padding-bottom: 2px;
 
                     Text {
-                        text: root.has-key ? "Đã lưu trong Keyring" : "Chưa lưu";
+                        text: root.has-key
+                            ? (AppState.is-english ? "Saved in Keyring" : "Đã lưu trong Keyring")
+                            : (AppState.is-english ? "Not saved" : "Chưa lưu");
                         color: root.has-key ? Theme.success-text : Theme.text-muted;
                         font-size: Theme.font-xs;
                         font-weight: 600;
@@ -317,7 +328,9 @@ component ApiKeyRow inherits Rectangle {
             LineEdit {
                 text <=> root.key-input;
                 input-type: InputType.password;
-                placeholder-text: root.has-key ? "•••••••••••• (nhập mới để thay thế)" : "Dán API key...";
+                placeholder-text: root.has-key
+                    ? (AppState.is-english ? "•••••••••••• (enter new key to replace)" : "•••••••••••• (nhập mới để thay thế)")
+                    : (AppState.is-english ? "Paste API key..." : "Dán API key...");
                 horizontal-stretch: 1;
                 accepted => {
                     if (self.text != "") {
@@ -327,14 +340,14 @@ component ApiKeyRow inherits Rectangle {
             }
 
             Button {
-                text: "Lưu Key";
+                text: AppState.is-english ? "Save Key" : "Lưu Key";
                 primary: true;
                 enabled: root.key-input != "";
                 clicked => { root.save-key(root.slot-id, root.key-input); }
             }
 
             Button {
-                text: "Xóa";
+                text: AppState.is-english ? "Clear" : "Xóa";
                 enabled: root.has-key;
                 clicked => { root.clear-key(root.slot-id); }
             }
@@ -342,20 +355,29 @@ component ApiKeyRow inherits Rectangle {
     }
 }
 
-export component SettingsWindow inherits Window {
-    title: "Square to Search — Cài đặt";
+export component MainWindow inherits Window {
+    title: "Square to Search";
     background: Theme.bg-window;
-    preferred-width: 760px;
-    preferred-height: 560px;
-    min-width: 680px;
-    min-height: 500px;
+    preferred-width: 780px;
+    preferred-height: 580px;
+    min-width: 700px;
+    min-height: 520px;
 
     private property <string> selected-tier-id: AppState.ocr-tier-index == 1 ? "server" : "mobile";
+    private property <int> active-tab: AppState.settings-active-tab.clamp(0, 5);
 
-    HorizontalLayout {
+    // =========================================================================
+    // MODE A: FIRST-INSTALL 3-STEP GREETING VIEW
+    // =========================================================================
+    if AppState.show-onboarding : OnboardingView { }
+
+    // =========================================================================
+    // MODE B: UNIFIED HOME HUB + 5 SETTINGS TABS
+    // =========================================================================
+    if !AppState.show-onboarding : HorizontalLayout {
         // Left navigation sidebar
         Rectangle {
-            width: 192px;
+            width: 196px;
             background: Theme.bg-sidebar;
 
             // Right hairline divider
@@ -369,7 +391,7 @@ export component SettingsWindow inherits Window {
 
             VerticalLayout {
                 padding: Theme.space-3;
-                spacing: Theme.space-2;
+                spacing: 6px;
 
                 // App identity header
                 HorizontalLayout {
@@ -406,7 +428,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         Text {
-                            text: "Cài đặt hệ thống";
+                            text: AppState.is-english ? "Control Center" : "Trung tâm điều khiển";
                             color: Theme.text-muted;
                             font-size: Theme.font-xs;
                         }
@@ -414,44 +436,57 @@ export component SettingsWindow inherits Window {
                 }
 
                 NavTabItem {
-                    tag: "01";
-                    label: "Chung";
-                    selected: AppState.settings-active-tab == 0;
+                    tag: "00";
+                    label: AppState.is-english ? "Home" : "Trang chủ";
+                    selected: root.active-tab == 0;
                     clicked => { AppState.settings-active-tab = 0; }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+
+                NavTabItem {
+                    tag: "01";
+                    label: AppState.is-english ? "General" : "Chung";
+                    selected: root.active-tab == 1;
+                    clicked => { AppState.settings-active-tab = 1; }
                 }
 
                 NavTabItem {
                     tag: "02";
                     label: "Live Translate";
-                    selected: AppState.settings-active-tab == 1;
-                    clicked => { AppState.settings-active-tab = 1; }
+                    selected: root.active-tab == 2;
+                    clicked => { AppState.settings-active-tab = 2; }
                 }
 
                 NavTabItem {
                     tag: "03";
                     label: "OCR & Models";
-                    selected: AppState.settings-active-tab == 2;
-                    clicked => { AppState.settings-active-tab = 2; }
-                }
-
-                NavTabItem {
-                    tag: "04";
-                    label: "Dịch & AI";
-                    selected: AppState.settings-active-tab == 3;
+                    selected: root.active-tab == 3;
                     clicked => { AppState.settings-active-tab = 3; }
                 }
 
                 NavTabItem {
-                    tag: "05";
-                    label: "Tìm ảnh";
-                    selected: AppState.settings-active-tab == 4;
+                    tag: "04";
+                    label: AppState.is-english ? "Translate & AI" : "Dịch & AI";
+                    selected: root.active-tab == 4;
                     clicked => { AppState.settings-active-tab = 4; }
+                }
+
+                NavTabItem {
+                    tag: "05";
+                    label: AppState.is-english ? "Visual Search" : "Tìm ảnh";
+                    selected: root.active-tab == 5;
+                    clicked => { AppState.settings-active-tab = 5; }
                 }
 
                 Rectangle {
                     vertical-stretch: 1;
                 }
 
+                // Local privacy badge
                 Rectangle {
                     border-radius: Theme.radius-sm;
                     background: Theme.bg-surface-subtle;
@@ -463,18 +498,50 @@ export component SettingsWindow inherits Window {
                         spacing: 2px;
 
                         Text {
-                            text: "Chạy local · Miễn phí";
+                            text: AppState.is-english ? "Local-first · Free" : "Chạy local · Miễn phí";
                             color: Theme.text-secondary;
                             font-size: Theme.font-xs;
                             font-weight: 600;
                         }
 
                         Text {
-                            text: "Không tài khoản, không telemetry.";
+                            text: AppState.is-english ? "No account, no telemetry." : "Không tài khoản, không telemetry.";
                             color: Theme.text-muted;
                             font-size: 0.68rem;
                             wrap: word-wrap;
                         }
+                    }
+                }
+
+                // Subtle Quit button
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: quit-ta.has-hover ? Theme.danger-bg : transparent;
+                    border-width: 1px;
+                    border-color: quit-ta.has-hover ? Theme.danger-border : Theme.border-subtle;
+
+                    animate background { duration: 150ms; }
+                    animate border-color { duration: 150ms; }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        alignment: center;
+
+                        Text {
+                            text: AppState.is-english ? "Quit" : "Thoát app";
+                            color: quit-ta.has-hover ? Theme.danger-text : Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    quit-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppActions.quit-app(); }
                     }
                 }
             }
@@ -491,27 +558,46 @@ export component SettingsWindow inherits Window {
                 VerticalLayout {
                     padding-left: Theme.space-5;
                     padding-right: Theme.space-5;
-                    padding-top: Theme.space-4;
-                    padding-bottom: Theme.space-3;
+                    padding-top: Theme.space-3;
+                    padding-bottom: 10px;
                     spacing: 2px;
 
                     Text {
-                        text: AppState.settings-active-tab == 0 ? "Chung"
-                            : AppState.settings-active-tab == 1 ? "Live Translate"
-                            : AppState.settings-active-tab == 2 ? "OCR & Models"
-                            : AppState.settings-active-tab == 3 ? "Dịch & AI"
-                            : "Tìm ảnh (Visual Search)";
+                        text: root.active-tab == 0 ? (AppState.is-english ? "Home" : "Trang chủ")
+                            : root.active-tab == 1 ? (AppState.is-english ? "General" : "Chung")
+                            : root.active-tab == 2 ? "Live Translate"
+                            : root.active-tab == 3 ? "OCR & Models"
+                            : root.active-tab == 4 ? (AppState.is-english ? "Translate & AI" : "Dịch & AI")
+                            : (AppState.is-english ? "Visual Search" : "Tìm ảnh (Visual Search)");
                         color: Theme.text-primary;
                         font-size: Theme.font-title;
                         font-weight: 700;
                     }
 
                     Text {
-                        text: AppState.settings-active-tab == 0 ? "Ngôn ngữ giao diện, khởi động cùng hệ thống và phím tắt toàn cục."
-                            : AppState.settings-active-tab == 1 ? "Cấu hình dịch truyện tranh liên tục, chế độ phủ và tốc độ phản hồi."
-                            : AppState.settings-active-tab == 2 ? "Quản lý gói mô hình PP-OCRv5 cục bộ, thiết bị chạy và giải phóng RAM."
-                            : AppState.settings-active-tab == 3 ? "Chọn bộ dịch Live, nhà cung cấp Hỏi AI (BYOK / Ollama) và quản lý API key trong OS Keyring."
-                            : "Chọn công cụ tìm ảnh tương tự mặc định và phương án dự phòng Clipboard.";
+                        text: root.active-tab == 0
+                            ? (AppState.is-english
+                                ? "Quick-launch capture or Live Translate, check system readiness, and adjust Live presets."
+                                : "Khởi chạy nhanh Quét vùng hoặc Dịch Live, xem trạng thái sẵn sàng và tùy chỉnh nhanh.")
+                            : root.active-tab == 1
+                            ? (AppState.is-english
+                                ? "Interface language, system startup, tray minimization, and global hotkeys."
+                                : "Ngôn ngữ giao diện, khởi động cùng hệ thống, thu gọn khay và phím tắt toàn cục.")
+                            : root.active-tab == 2
+                            ? (AppState.is-english
+                                ? "Configure continuous comic translation, backdrop replacement, font matching, OCR mode, and timing."
+                                : "Cấu hình dịch truyện tranh liên tục, chế độ nền chữ, khớp font, nguồn OCR và độ trễ.")
+                            : root.active-tab == 3
+                            ? (AppState.is-english
+                                ? "Manage local PP-OCRv5 model packs, inference device, and idle RAM unload."
+                                : "Quản lý gói mô hình PP-OCRv5 cục bộ, thiết bị chạy và giải phóng RAM.")
+                            : root.active-tab == 4
+                            ? (AppState.is-english
+                                ? "Select Live translation engine, Ask AI provider (BYOK / Ollama), and API keys in OS Keyring."
+                                : "Chọn bộ dịch Live, nhà cung cấp Hỏi AI (BYOK / Ollama) và quản lý API key trong OS Keyring.")
+                            : (AppState.is-english
+                                ? "Choose your default visual reverse-image search engine and Clipboard fallback."
+                                : "Chọn công cụ tìm ảnh tương tự mặc định và phương án dự phòng Clipboard.");
                         color: Theme.text-muted;
                         font-size: Theme.font-xs;
                         wrap: word-wrap;
@@ -528,19 +614,24 @@ export component SettingsWindow inherits Window {
                     padding-left: Theme.space-5;
                     padding-right: Theme.space-5;
                     padding-top: Theme.space-1;
-                    padding-bottom: Theme.space-4;
+                    padding-bottom: Theme.space-3;
                     spacing: Theme.space-3;
                     alignment: start;
 
-                    // =====================================================
-                    // TAB 0: CHUNG (GENERAL)
-                    // =====================================================
-                    if AppState.settings-active-tab == 0 : VerticalLayout {
+                    // =========================================================
+                    // TAB 0: HOME HUB
+                    // =========================================================
+                    if root.active-tab == 0 : HomeView { }
+
+                    // =========================================================
+                    // TAB 1: GENERAL / CHUNG
+                    // =========================================================
+                    if root.active-tab == 1 : VerticalLayout {
                         spacing: Theme.space-3;
                         alignment: start;
 
                         SettingsCard {
-                            title: "Giao diện & Khởi động";
+                            title: AppState.is-english ? "Interface, Startup & Tray" : "Giao diện, Khởi động & Khay hệ thống";
 
                             GridLayout {
                                 spacing-horizontal: Theme.space-4;
@@ -548,16 +639,392 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Ngôn ngữ giao diện";
+                                        text: AppState.is-english ? "Interface language" : "Ngôn ngữ giao diện";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
+                                        wrap: word-wrap;
                                     }
 
                                     ComboBox {
                                         model: ["Tiếng Việt", "English"];
                                         current-index <=> AppState.ui-language-index;
+                                        horizontal-stretch: 1;
+                                        selected(_) => {
+                                            AppState.is-english = (self.current-index == 1);
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border-subtle;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-4;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: AppState.is-english ? "Launch at system startup" : "Khởi động cùng hệ thống";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 500;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Run quietly in the System Tray when you sign in."
+                                            : "Chạy nền gọn nhẹ ở System Tray khi đăng nhập.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Switch {
+                                    checked <=> AppState.autostart-enabled;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border-subtle;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-4;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Start minimized to system tray"
+                                            : "Thu nhỏ về khay hệ thống khi mở";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 500;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Keep the main window hidden in the tray on normal launch (click tray icon to open)."
+                                            : "Ẩn cửa sổ chính xuống khay hệ thống khi khởi chạy (bấm biểu tượng khay để mở lại).";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Switch {
+                                    checked <=> AppState.start-minimized-to-tray;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border-subtle;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-4;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: AppState.is-english ? "Welcome setup guide" : "Hướng dẫn chào mừng";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 500;
+                                    }
+
+                                    Text {
+                                        text: AppState.is-english
+                                            ? "Reopen the 3-step Greeting wizard to change your preset or starter OCR."
+                                            : "Mở lại màn hình chào mừng 3 bước để chọn lại gu sử dụng hoặc gói OCR.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Button {
+                                    text: AppState.is-english ? "Replay greeting" : "Mở lại màn hình chào mừng";
+                                    clicked => { AppActions.reopen-onboarding(); }
+                                }
+                            }
+                        }
+
+                        SettingsCard {
+                            title: AppState.is-english ? "Global Hotkeys" : "Phím tắt toàn cục";
+                            subtitle: AppState.is-english
+                                ? "Works across all apps (supports Ctrl / Alt / Shift / Super with A–Z, 0–9, F1–F12)."
+                                : "Hoạt động ở mọi ứng dụng (hỗ trợ Ctrl / Alt / Shift / Super kết hợp A–Z, 0–9, F1–F12).";
+
+                            GridLayout {
+                                spacing-horizontal: Theme.space-4;
+                                spacing-vertical: Theme.space-3;
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Open Square to Search" : "Mở Square to Search";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    LineEdit {
+                                        text <=> AppState.hotkey-square-to-search;
+                                        placeholder-text: "Ctrl+Shift+S";
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Toggle Live Translate" : "Bật / tắt Live Translate";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    LineEdit {
+                                        text <=> AppState.hotkey-toggle-live;
+                                        placeholder-text: "Ctrl+Shift+T";
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Show / hide Live overlay" : "Ẩn / hiện lớp dịch Live";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    LineEdit {
+                                        text <=> AppState.hotkey-toggle-visibility;
+                                        placeholder-text: "Ctrl+Shift+H";
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // =========================================================
+                    // TAB 2: LIVE TRANSLATE
+                    // =========================================================
+                    if root.active-tab == 2 : VerticalLayout {
+                        spacing: Theme.space-3;
+                        alignment: start;
+
+                        // Conditional Wayland / GNOME notice banner
+                        if AppState.show-wayland-notice : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.warn-bg;
+                            border-width: 1px;
+                            border-color: Theme.warn-border;
+
+                            VerticalLayout {
+                                padding: Theme.space-3;
+                                spacing: 4px;
+
+                                Text {
+                                    text: AppState.is-english
+                                        ? "Linux Wayland / GNOME Notice"
+                                        : "Lưu ý trên Linux Wayland / GNOME";
+                                    color: Theme.warn-text;
+                                    font-size: Theme.font-sm;
+                                    font-weight: 700;
+                                }
+
+                                Text {
+                                    text: AppState.wayland-notice-text;
+                                    color: Theme.warn-text;
+                                    font-size: Theme.font-xs;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        SettingsCard {
+                            title: AppState.is-english
+                                ? "Display Mode & Comic Languages"
+                                : "Chế độ hiển thị & Ngôn ngữ truyện";
+
+                            GridLayout {
+                                spacing-horizontal: Theme.space-4;
+                                spacing-vertical: Theme.space-3;
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Display mode" : "Chế độ hiển thị";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    ComboBox {
+                                        model: AppState.is-english
+                                            ? ["In-place Overlay", "Floating Panel"]
+                                            : ["Phủ đè trực tiếp (In-place)", "Bảng dịch nổi (Floating Panel)"];
+                                        current-index <=> AppState.live-display-mode-index;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Source comic language" : "Ngôn ngữ nguồn truyện";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    ComboBox {
+                                        model: AppState.is-english
+                                            ? ["CJK + EN (Unified)", "Japanese", "Korean", "Chinese", "English"]
+                                            : ["CJK + EN (Unified)", "Tiếng Nhật", "Tiếng Hàn", "Tiếng Trung", "Tiếng Anh"];
+                                        current-index <=> AppState.live-source-lang-index;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Bubble reading order" : "Hướng đọc bóng thoại";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    ComboBox {
+                                        model: AppState.is-english
+                                            ? ["Auto", "Right → Left (Manga)", "Left → Right (Manhwa / Comic)"]
+                                            : ["Tự động", "Phải → Trái (Manga)", "Trái → Phải (Manhwa / Comic)"];
+                                        current-index <=> AppState.live-reading-dir-index;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Target language" : "Ngôn ngữ đích";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    ComboBox {
+                                        model: ["Tiếng Việt", "English"];
+                                        current-index <=> AppState.live-target-lang-index;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsCard {
+                            title: AppState.is-english
+                                ? "Backdrop, Typography & Live OCR"
+                                : "Xử lý nền chữ, Khớp font & OCR Live";
+
+                            GridLayout {
+                                spacing-horizontal: Theme.space-4;
+                                spacing-vertical: Theme.space-3;
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Text backdrop mode" : "Chế độ nền chữ";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    ComboBox {
+                                        model: AppState.is-english
+                                            ? ["Erase Text (Inpaint)", "Frosted Blur", "Solid Box"]
+                                            : ["Tẩy chữ (Inpaint)", "Làm mờ (Blur)", "Hộp màu phẳng"];
+                                        current-index <=> AppState.live-backdrop-mode-index;
+                                        horizontal-stretch: 1;
+                                        selected(_) => {
+                                            AppState.live-backdrop-mode-id = self.current-index == 1 ? "blur"
+                                                : (self.current-index == 2 ? "solid-fill" : "erase");
+                                        }
+                                    }
+                                }
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Live OCR source" : "Nguồn OCR Live";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    ComboBox {
+                                        model: AppState.is-english
+                                            ? ["Local PP-OCRv5 (Fast, Offline)", "Vision AI API (Key / Ollama)"]
+                                            : ["PP-OCRv5 cục bộ (nhanh, offline)", "Vision AI API (cần key / Ollama)"];
+                                        current-index <=> AppState.live-ocr-mode-index;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                Row {
+                                    Text {
+                                        text: AppState.is-english ? "Max OCR resolution" : "Độ phân giải tối đa OCR";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    ComboBox {
+                                        model: AppState.is-english
+                                            ? [
+                                                "960 px — Ultra fast",
+                                                "1280 px — Balanced (default)",
+                                                "1600 px — Small text",
+                                                "2048 px — High detail",
+                                            ]
+                                            : [
+                                                "960 px — Siêu nhanh",
+                                                "1280 px — Cân bằng (mặc định)",
+                                                "1600 px — Chữ nhỏ",
+                                                "2048 px — Siêu nét",
+                                            ];
+                                        current-index <=> AppState.live-max-ocr-dim-index;
                                         horizontal-stretch: 1;
                                     }
                                 }
@@ -576,14 +1043,18 @@ export component SettingsWindow inherits Window {
                                     horizontal-stretch: 1;
 
                                     Text {
-                                        text: "Khởi động cùng hệ thống";
+                                        text: AppState.is-english
+                                            ? "Auto Match Font & SFX Outlines"
+                                            : "Tự động khớp font & viền chữ";
                                         color: Theme.text-primary;
                                         font-size: Theme.font-sm;
                                         font-weight: 500;
                                     }
 
                                     Text {
-                                        text: "Chạy nền gọn nhẹ ở System Tray khi đăng nhập.";
+                                        text: AppState.is-english
+                                            ? "Analyze original bubble lettering to pick matching Vietnamese fonts and SFX outlines."
+                                            : "Phân tích kiểu chữ gốc để tự chọn font tiếng Việt và viền nổi SFX phù hợp.";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -591,14 +1062,15 @@ export component SettingsWindow inherits Window {
                                 }
 
                                 Switch {
-                                    checked <=> AppState.autostart-enabled;
+                                    checked <=> AppState.live-auto-match-font;
                                 }
                             }
                         }
 
                         SettingsCard {
-                            title: "Phím tắt toàn cục";
-                            subtitle: "Hoạt động ở mọi ứng dụng (hỗ trợ Ctrl / Alt / Shift / Super kết hợp A–Z, 0–9, F1–F12).";
+                            title: AppState.is-english
+                                ? "Scroll Responsiveness & Overlay"
+                                : "Phản hồi cuộn trang & Lớp phủ";
 
                             GridLayout {
                                 spacing-horizontal: Theme.space-4;
@@ -606,175 +1078,17 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Mở Square to Search";
+                                        text: AppState.is-english ? "Settle delay (Debounce)" : "Độ trễ đứng yên (Debounce)";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
-                                    }
-
-                                    LineEdit {
-                                        text <=> AppState.hotkey-square-to-search;
-                                        placeholder-text: "Ctrl+Shift+S";
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                Row {
-                                    Text {
-                                        text: "Bật / tắt Live Translate";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-sm;
-                                        vertical-alignment: center;
-                                        width: 170px;
-                                    }
-
-                                    LineEdit {
-                                        text <=> AppState.hotkey-toggle-live;
-                                        placeholder-text: "Ctrl+Shift+T";
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                Row {
-                                    Text {
-                                        text: "Ẩn / hiện lớp dịch Live";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-sm;
-                                        vertical-alignment: center;
-                                        width: 170px;
-                                    }
-
-                                    LineEdit {
-                                        text <=> AppState.hotkey-toggle-visibility;
-                                        placeholder-text: "Ctrl+Shift+H";
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // =====================================================
-                    // TAB 1: LIVE TRANSLATE
-                    // =====================================================
-                    if AppState.settings-active-tab == 1 : VerticalLayout {
-                        spacing: Theme.space-3;
-                        alignment: start;
-
-                        // Conditional Wayland / GNOME notice banner
-                        if AppState.show-wayland-notice : Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: Theme.warn-bg;
-                            border-width: 1px;
-                            border-color: Theme.warn-border;
-
-                            VerticalLayout {
-                                padding: Theme.space-3;
-                                spacing: 4px;
-
-                                Text {
-                                    text: "Lưu ý trên Linux Wayland / GNOME";
-                                    color: Theme.warn-text;
-                                    font-size: Theme.font-sm;
-                                    font-weight: 700;
-                                }
-
-                                Text {
-                                    text: AppState.wayland-notice-text;
-                                    color: Theme.warn-text;
-                                    font-size: Theme.font-xs;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-
-                        SettingsCard {
-                            title: "Chế độ hiển thị & Ngôn ngữ truyện";
-
-                            GridLayout {
-                                spacing-horizontal: Theme.space-4;
-                                spacing-vertical: Theme.space-3;
-
-                                Row {
-                                    Text {
-                                        text: "Chế độ hiển thị";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-sm;
-                                        vertical-alignment: center;
-                                    }
-
-                                    ComboBox {
-                                        model: ["Phủ đè trực tiếp (In-place)", "Bảng dịch nổi (Floating Panel)"];
-                                        current-index <=> AppState.live-display-mode-index;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                Row {
-                                    Text {
-                                        text: "Ngôn ngữ nguồn truyện";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-sm;
-                                        vertical-alignment: center;
-                                    }
-
-                                    ComboBox {
-                                        model: ["CJK + EN (Unified)", "Tiếng Nhật", "Tiếng Hàn", "Tiếng Trung", "Tiếng Anh"];
-                                        current-index <=> AppState.live-source-lang-index;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                Row {
-                                    Text {
-                                        text: "Hướng đọc bóng thoại";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-sm;
-                                        vertical-alignment: center;
-                                    }
-
-                                    ComboBox {
-                                        model: ["Tự động", "Phải → Trái (Manga)", "Trái → Phải (Manhwa / Comic)"];
-                                        current-index <=> AppState.live-reading-dir-index;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                Row {
-                                    Text {
-                                        text: "Ngôn ngữ đích";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-sm;
-                                        vertical-alignment: center;
-                                    }
-
-                                    ComboBox {
-                                        model: ["Tiếng Việt", "English"];
-                                        current-index <=> AppState.live-target-lang-index;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-                            }
-                        }
-
-                        SettingsCard {
-                            title: "Phản hồi cuộn trang & Lớp phủ";
-
-                            GridLayout {
-                                spacing-horizontal: Theme.space-4;
-                                spacing-vertical: Theme.space-3;
-
-                                Row {
-                                    Text {
-                                        text: "Độ trễ đứng yên (Debounce)";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-sm;
-                                        vertical-alignment: center;
+                                        width: 172px;
+                                        wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
+                                        horizontal-stretch: 1;
 
                                         SpinBox {
                                             minimum: 100;
@@ -784,20 +1098,24 @@ export component SettingsWindow inherits Window {
                                         }
 
                                         Text {
-                                            text: "ms (mặc định 350 ms)";
+                                            text: AppState.is-english ? "ms (default 350 ms)" : "ms (mặc định 350 ms)";
                                             color: Theme.text-muted;
                                             font-size: Theme.font-xs;
                                             vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
 
                                 Row {
                                     Text {
-                                        text: "Độ mờ lớp phủ";
+                                        text: AppState.is-english ? "Overlay opacity" : "Độ mờ lớp phủ";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
+                                        width: 172px;
+                                        wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
@@ -828,10 +1146,12 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Cỡ chữ bản dịch";
+                                        text: AppState.is-english ? "Translation font size" : "Cỡ chữ bản dịch";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
+                                        width: 172px;
+                                        wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
@@ -855,15 +1175,15 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    // =====================================================
-                    // TAB 2: OCR & MODELS (Auto / CPU / DirectML — NO CUDA)
-                    // =====================================================
-                    if AppState.settings-active-tab == 2 : VerticalLayout {
+                    // =========================================================
+                    // TAB 3: OCR & MODELS (Auto / CPU / DirectML — NO CUDA)
+                    // =========================================================
+                    if root.active-tab == 3 : VerticalLayout {
                         spacing: Theme.space-3;
                         alignment: start;
 
                         SettingsCard {
-                            title: "Thiết bị chạy & Tối ưu RAM";
+                            title: AppState.is-english ? "Inference Device & Memory" : "Thiết bị chạy & Tối ưu RAM";
 
                             GridLayout {
                                 spacing-horizontal: Theme.space-4;
@@ -871,10 +1191,12 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Thiết bị suy luận OCR";
+                                        text: AppState.is-english ? "OCR inference device" : "Thiết bị suy luận OCR";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
+                                        width: 172px;
+                                        wrap: word-wrap;
                                     }
 
                                     ComboBox {
@@ -886,14 +1208,24 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Mức mô hình (Tier)";
+                                        text: AppState.is-english ? "Model tier" : "Mức mô hình (Tier)";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
+                                        width: 172px;
+                                        wrap: word-wrap;
                                     }
 
                                     ComboBox {
-                                        model: ["mobile — Nhanh, nhẹ (~16–25 MB, mặc định)", "server — Đọc font cách điệu tốt hơn (~85 MB+)"];
+                                        model: AppState.is-english
+                                            ? [
+                                                "mobile — Fast & light (~16–25 MB, default)",
+                                                "server — Better stylized fonts (~85 MB+)",
+                                            ]
+                                            : [
+                                                "mobile — Nhanh, nhẹ (~16–25 MB, mặc định)",
+                                                "server — Đọc font cách điệu tốt hơn (~85 MB+)",
+                                            ];
                                         current-index <=> AppState.ocr-tier-index;
                                         horizontal-stretch: 1;
                                     }
@@ -901,14 +1233,20 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "OCR mặc định (Square to Search)";
+                                        text: AppState.is-english
+                                            ? "Default OCR (Square to Search)"
+                                            : "OCR mặc định (Square to Search)";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
+                                        width: 172px;
+                                        wrap: word-wrap;
                                     }
 
                                     ComboBox {
-                                        model: ["CJK + EN (Unified)", "Tiếng Việt / Latin", "Tiếng Hàn (Korean)"];
+                                        model: AppState.is-english
+                                            ? ["CJK + EN (Unified)", "Vietnamese / Latin", "Korean"]
+                                            : ["CJK + EN (Unified)", "Tiếng Việt / Latin", "Tiếng Hàn (Korean)"];
                                         current-index <=> AppState.ocr-snip-lang-index;
                                         horizontal-stretch: 1;
                                     }
@@ -916,14 +1254,19 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Tự giải phóng RAM khi nhàn rỗi";
+                                        text: AppState.is-english
+                                            ? "Unload RAM when idle"
+                                            : "Tự giải phóng RAM khi nhàn rỗi";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
+                                        width: 172px;
+                                        wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
+                                        horizontal-stretch: 1;
 
                                         SpinBox {
                                             minimum: 1;
@@ -932,10 +1275,12 @@ export component SettingsWindow inherits Window {
                                         }
 
                                         Text {
-                                            text: "phút (mặc định 5 phút)";
+                                            text: AppState.is-english ? "min (default 5 min)" : "phút (mặc định 5 phút)";
                                             color: Theme.text-muted;
                                             font-size: Theme.font-xs;
                                             vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
@@ -943,8 +1288,12 @@ export component SettingsWindow inherits Window {
                         }
 
                         SettingsCard {
-                            title: "Gói ngôn ngữ PP-OCRv5 (ONNX · Xác thực SHA-256)";
-                            subtitle: "Tải trực tiếp theo mức mô hình đang chọn hoặc nhập thư mục model offline từ ổ đĩa.";
+                            title: AppState.is-english
+                                ? "PP-OCRv5 Language Packs (ONNX · SHA-256 Verified)"
+                                : "Gói ngôn ngữ PP-OCRv5 (ONNX · Xác thực SHA-256)";
+                            subtitle: AppState.is-english
+                                ? "Download directly for the selected model tier or import an offline model folder from disk."
+                                : "Tải trực tiếp theo mức mô hình đang chọn hoặc nhập thư mục model offline từ ổ đĩa.";
 
                             VerticalLayout {
                                 spacing: Theme.space-2;
@@ -960,10 +1309,10 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    // =====================================================
-                    // TAB 3: DỊCH & AI (TRANSLATION & AI)
-                    // =====================================================
-                    if AppState.settings-active-tab == 3 : VerticalLayout {
+                    // =========================================================
+                    // TAB 4: TRANSLATE & AI / DỊCH & AI
+                    // =========================================================
+                    if root.active-tab == 4 : VerticalLayout {
                         spacing: Theme.space-3;
                         alignment: start;
 
@@ -979,14 +1328,19 @@ export component SettingsWindow inherits Window {
                                 spacing: 6px;
 
                                 Text {
-                                    text: "Bộ dịch web miễn phí mặc định (Google Translate + dự phòng Bing)";
+                                    text: AppState.is-english
+                                        ? "Default Free Web Translator (Google Translate + Bing Fallback)"
+                                        : "Bộ dịch web miễn phí mặc định (Google Translate + dự phòng Bing)";
                                     color: Theme.accent-text;
                                     font-size: Theme.font-sm;
                                     font-weight: 700;
+                                    wrap: word-wrap;
                                 }
 
                                 Text {
-                                    text: "Mặc định ứng dụng sử dụng endpoint web công khai của Google Translate và tự động chuyển dự phòng sang Bing Translator. Mọi bóng thoại trên cùng một trang được gom thành 1 batch request kết hợp LRU cache để giảm thiểu giới hạn tần suất (HTTP 429). Nếu đọc liên tục dồn dập gặp giới hạn, bạn có thể chuyển sang BYOK hoặc Ollama cục bộ.";
+                                    text: AppState.is-english
+                                        ? "By default, the app uses public Google Translate web endpoints with automatic Bing Translator fallback. Bubbles on each page are batched with an LRU cache to reduce HTTP 429 rate limits. For heavy continuous reading, you can switch to BYOK or local Ollama."
+                                        : "Mặc định ứng dụng sử dụng endpoint web công khai của Google Translate và tự động chuyển dự phòng sang Bing Translator. Mọi bóng thoại trên cùng một trang được gom thành 1 batch request kết hợp LRU cache để giảm thiểu giới hạn tần suất (HTTP 429). Nếu đọc liên tục dồn dập gặp giới hạn, bạn có thể chuyển sang BYOK hoặc Ollama cục bộ.";
                                     color: Theme.text-primary;
                                     font-size: Theme.font-xs;
                                     wrap: word-wrap;
@@ -1003,8 +1357,12 @@ export component SettingsWindow inherits Window {
                         }
 
                         SettingsCard {
-                            title: "Nhà cung cấp Dịch & Hỏi AI";
-                            subtitle: "Chọn engine cho Live Translate và tính năng Hỏi AI. Thay đổi có hiệu lực ngay sau khi lưu.";
+                            title: AppState.is-english
+                                ? "Translation & Ask AI Providers"
+                                : "Nhà cung cấp Dịch & Hỏi AI";
+                            subtitle: AppState.is-english
+                                ? "Choose engines for Live Translate and Ask AI. Changes take effect immediately after saving."
+                                : "Chọn engine cho Live Translate và tính năng Hỏi AI. Thay đổi có hiệu lực ngay sau khi lưu.";
 
                             GridLayout {
                                 spacing-horizontal: Theme.space-4;
@@ -1012,21 +1370,30 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Dịch truyện Live";
+                                        text: AppState.is-english ? "Live Translate engine" : "Dịch truyện Live";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
+                                        wrap: word-wrap;
                                     }
 
                                     ComboBox {
-                                        model: [
-                                            "Miễn phí (Google / Bing Web)",
-                                            "Gemini (BYOK)",
-                                            "OpenAI-compatible (BYOK)",
-                                            "DeepL (BYOK)",
-                                            "Ollama Local",
-                                        ];
+                                        model: AppState.is-english
+                                            ? [
+                                                "Free Web (Google / Bing)",
+                                                "Gemini (BYOK)",
+                                                "OpenAI-compatible (BYOK)",
+                                                "DeepL (BYOK)",
+                                                "Ollama Local",
+                                            ]
+                                            : [
+                                                "Miễn phí (Google / Bing Web)",
+                                                "Gemini (BYOK)",
+                                                "OpenAI-compatible (BYOK)",
+                                                "DeepL (BYOK)",
+                                                "Ollama Local",
+                                            ];
                                         current-index <=> AppState.live-translate-provider-index;
                                         horizontal-stretch: 1;
                                     }
@@ -1034,20 +1401,30 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Hỏi AI (Square to Search)";
+                                        text: AppState.is-english
+                                            ? "Ask AI & Vision OCR"
+                                            : "Hỏi AI & Vision OCR";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
+                                        wrap: word-wrap;
                                     }
 
                                     ComboBox {
-                                        model: [
-                                            "Chưa cấu hình",
-                                            "Gemini (BYOK)",
-                                            "OpenAI-compatible (BYOK)",
-                                            "Ollama Local",
-                                        ];
+                                        model: AppState.is-english
+                                            ? [
+                                                "Not configured",
+                                                "Gemini (BYOK)",
+                                                "OpenAI-compatible (BYOK)",
+                                                "Ollama Local",
+                                            ]
+                                            : [
+                                                "Chưa cấu hình",
+                                                "Gemini (BYOK)",
+                                                "OpenAI-compatible (BYOK)",
+                                                "Ollama Local",
+                                            ];
                                         current-index <=> AppState.ask-ai-provider-index;
                                         horizontal-stretch: 1;
                                     }
@@ -1058,7 +1435,9 @@ export component SettingsWindow inherits Window {
                                 spacing: 4px;
 
                                 Text {
-                                    text: "Prompt dịch truyện tuỳ chỉnh (khi dùng LLM)";
+                                    text: AppState.is-english
+                                        ? "Custom comic translation prompt (when using LLM)"
+                                        : "Prompt dịch truyện tuỳ chỉnh (khi dùng LLM)";
                                     color: Theme.text-secondary;
                                     font-size: Theme.font-xs;
                                     font-weight: 600;
@@ -1073,8 +1452,12 @@ export component SettingsWindow inherits Window {
                         }
 
                         SettingsCard {
-                            title: "Cấu hình Model & Endpoint (BYOK / Ollama)";
-                            subtitle: "Thông số không chứa bí mật (được lưu vào config.toml). Hỗ trợ OpenAI-compatible custom endpoint và Ollama cục bộ.";
+                            title: AppState.is-english
+                                ? "Model & Endpoint Settings (BYOK / Ollama)"
+                                : "Cấu hình Model & Endpoint (BYOK / Ollama)";
+                            subtitle: AppState.is-english
+                                ? "Non-secret settings saved to config.toml. Supports custom OpenAI-compatible endpoints and local Ollama."
+                                : "Thông số không chứa bí mật (được lưu vào config.toml). Hỗ trợ OpenAI-compatible custom endpoint và Ollama cục bộ.";
 
                             GridLayout {
                                 spacing-horizontal: Theme.space-4;
@@ -1086,7 +1469,7 @@ export component SettingsWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
                                     }
 
                                     LineEdit {
@@ -1102,7 +1485,7 @@ export component SettingsWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
                                     }
 
                                     LineEdit {
@@ -1118,7 +1501,7 @@ export component SettingsWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
                                     }
 
                                     LineEdit {
@@ -1134,7 +1517,7 @@ export component SettingsWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
                                     }
 
                                     LineEdit {
@@ -1150,7 +1533,7 @@ export component SettingsWindow inherits Window {
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
                                     }
 
                                     LineEdit {
@@ -1174,7 +1557,7 @@ export component SettingsWindow inherits Window {
                                     horizontal-stretch: 1;
 
                                     Text {
-                                        text: "Dùng DeepL API Free";
+                                        text: AppState.is-english ? "Use DeepL API Free" : "Dùng DeepL API Free";
                                         color: Theme.text-primary;
                                         font-size: Theme.font-sm;
                                         font-weight: 500;
@@ -1182,8 +1565,12 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: AppState.deepl-free-tier
-                                            ? "Đang dùng endpoint miễn phí (api-free.deepl.com). Tắt để chuyển sang DeepL Pro (api.deepl.com)."
-                                            : "Đang dùng endpoint trả phí DeepL Pro (api.deepl.com).";
+                                            ? (AppState.is-english
+                                                ? "Using free endpoint (api-free.deepl.com). Turn off for DeepL Pro (api.deepl.com)."
+                                                : "Đang dùng endpoint miễn phí (api-free.deepl.com). Tắt để chuyển sang DeepL Pro (api.deepl.com).")
+                                            : (AppState.is-english
+                                                ? "Using paid DeepL Pro endpoint (api.deepl.com)."
+                                                : "Đang dùng endpoint trả phí DeepL Pro (api.deepl.com).");
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -1197,8 +1584,12 @@ export component SettingsWindow inherits Window {
                         }
 
                         SettingsCard {
-                            title: "API Keys (Lưu an toàn trong OS Keyring)";
-                            subtitle: "Key được lưu trực tiếp vào Windows Credential Manager / Linux Secret Service — không lưu plain-text vào config.toml và không hiển thị lại trên giao diện.";
+                            title: AppState.is-english
+                                ? "API Keys (Stored securely in OS Keyring)"
+                                : "API Keys (Lưu an toàn trong OS Keyring)";
+                            subtitle: AppState.is-english
+                                ? "Keys are saved directly in Windows Credential Manager / Linux Secret Service — never plain-text in config.toml and never shown again."
+                                : "Key được lưu trực tiếp vào Windows Credential Manager / Linux Secret Service — không lưu plain-text vào config.toml và không hiển thị lại trên giao diện.";
 
                             VerticalLayout {
                                 spacing: Theme.space-2;
@@ -1233,21 +1624,29 @@ export component SettingsWindow inherits Window {
                         }
 
                         SettingsCard {
-                            title: "Kiểm tra kết nối nhà cung cấp";
-                            subtitle: "Gửi yêu cầu thử nhanh để xác nhận endpoint, model và API key hiện tại hoạt động bình thường.";
+                            title: AppState.is-english
+                                ? "Test Provider Connection"
+                                : "Kiểm tra kết nối nhà cung cấp";
+                            subtitle: AppState.is-english
+                                ? "Send a quick test request to confirm the active endpoint, model, and API key work properly."
+                                : "Gửi yêu cầu thử nhanh để xác nhận endpoint, model và API key hiện tại hoạt động bình thường.";
 
                             HorizontalLayout {
                                 spacing: Theme.space-2;
                                 alignment: start;
 
                                 Button {
-                                    text: AppState.ai-testing ? "Đang kiểm tra..." : "Kiểm tra Dịch Live";
+                                    text: AppState.ai-testing
+                                        ? (AppState.is-english ? "Testing..." : "Đang kiểm tra...")
+                                        : (AppState.is-english ? "Test Live Translate" : "Kiểm tra Dịch Live");
                                     enabled: !AppState.ai-testing;
                                     clicked => { AppActions.test-ai-provider("live"); }
                                 }
 
                                 Button {
-                                    text: AppState.ai-testing ? "Đang kiểm tra..." : "Kiểm tra Hỏi AI";
+                                    text: AppState.ai-testing
+                                        ? (AppState.is-english ? "Testing..." : "Đang kiểm tra...")
+                                        : (AppState.is-english ? "Test Ask AI" : "Kiểm tra Hỏi AI");
                                     enabled: !AppState.ai-testing;
                                     clicked => { AppActions.test-ai-provider("ask-ai"); }
                                 }
@@ -1264,7 +1663,11 @@ export component SettingsWindow inherits Window {
                                     spacing: Theme.space-2;
 
                                     Text {
-                                        text: AppState.ai-testing ? "Đang gửi yêu cầu kiểm tra kết nối..." : AppState.ai-test-status;
+                                        text: AppState.ai-testing
+                                            ? (AppState.is-english
+                                                ? "Sending connection test request..."
+                                                : "Đang gửi yêu cầu kiểm tra kết nối...")
+                                            : AppState.ai-test-status;
                                         color: AppState.ai-testing ? Theme.accent-text : Theme.text-primary;
                                         font-size: Theme.font-xs;
                                         font-weight: 500;
@@ -1276,16 +1679,18 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    // =====================================================
-                    // TAB 4: TÌM ẢNH (VISUAL SEARCH)
-                    // =====================================================
-                    if AppState.settings-active-tab == 4 : VerticalLayout {
+                    // =========================================================
+                    // TAB 5: VISUAL SEARCH / TÌM ẢNH
+                    // =========================================================
+                    if root.active-tab == 5 : VerticalLayout {
                         spacing: Theme.space-3;
                         alignment: start;
 
                         SettingsCard {
-                            title: "Công cụ tìm ảnh tương tự";
-                            subtitle: "Upload trực tiếp ảnh vùng chọn tới dịch vụ tìm ảnh và mở trên trình duyệt mặc định. Không qua host lưu ảnh trung gian bên thứ ba.";
+                            title: AppState.is-english ? "Visual Search Engine" : "Công cụ tìm ảnh tương tự";
+                            subtitle: AppState.is-english
+                                ? "Upload your selected region directly to the search engine and open it in your default browser. No third-party image host."
+                                : "Upload trực tiếp ảnh vùng chọn tới dịch vụ tìm ảnh và mở trên trình duyệt mặc định. Không qua host lưu ảnh trung gian bên thứ ba.";
 
                             GridLayout {
                                 spacing-horizontal: Theme.space-4;
@@ -1293,15 +1698,17 @@ export component SettingsWindow inherits Window {
 
                                 Row {
                                     Text {
-                                        text: "Công cụ mặc định";
+                                        text: AppState.is-english ? "Default engine" : "Công cụ mặc định";
                                         color: Theme.text-secondary;
                                         font-size: Theme.font-sm;
                                         vertical-alignment: center;
-                                        width: 170px;
+                                        width: 190px;
                                     }
 
                                     ComboBox {
-                                        model: ["Google Lens (mặc định)", "Yandex Images", "Bing Visual Search"];
+                                        model: AppState.is-english
+                                            ? ["Google Lens (default)", "Yandex Images", "Bing Visual Search"]
+                                            : ["Google Lens (mặc định)", "Yandex Images", "Bing Visual Search"];
                                         current-index <=> AppState.visual-search-engine-index;
                                         horizontal-stretch: 1;
                                     }
@@ -1310,7 +1717,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         SettingsCard {
-                            title: "Phương án dự phòng Clipboard";
+                            title: AppState.is-english ? "Clipboard Fallback" : "Phương án dự phòng Clipboard";
 
                             HorizontalLayout {
                                 spacing: Theme.space-4;
@@ -1320,14 +1727,18 @@ export component SettingsWindow inherits Window {
                                     horizontal-stretch: 1;
 
                                     Text {
-                                        text: "Tự động copy ảnh vào Clipboard khi upload lỗi";
+                                        text: AppState.is-english
+                                            ? "Automatically copy image to Clipboard on upload failure"
+                                            : "Tự động copy ảnh vào Clipboard khi upload lỗi";
                                         color: Theme.text-primary;
                                         font-size: Theme.font-sm;
                                         font-weight: 500;
                                     }
 
                                     Text {
-                                        text: "Nếu endpoint upload gặp lỗi mạng hoặc bị giới hạn, ứng dụng sẽ copy ảnh vùng chọn vào Clipboard, mở trang tìm ảnh và nhắc bạn nhấn Ctrl+V.";
+                                        text: AppState.is-english
+                                            ? "If the upload endpoint hits a network error or rate limit, the app copies the selected image to Clipboard, opens the search page, and reminds you to press Ctrl+V."
+                                            : "Nếu endpoint upload gặp lỗi mạng hoặc bị giới hạn, ứng dụng sẽ copy ảnh vùng chọn vào Clipboard, mở trang tìm ảnh và nhắc bạn nhấn Ctrl+V.";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -1343,8 +1754,8 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            // Bottom save bar
-            Rectangle {
+            // Bottom save bar (visible on Settings Tabs 1..=5)
+            if root.active-tab >= 1 : Rectangle {
                 height: 56px;
                 background: Theme.bg-surface;
 
@@ -1365,7 +1776,11 @@ export component SettingsWindow inherits Window {
                     spacing: Theme.space-3;
 
                     Text {
-                        text: AppState.settings-save-status != "" ? AppState.settings-save-status : "Cấu hình được lưu vào config.toml khi bấm Lưu cài đặt.";
+                        text: AppState.settings-save-status != ""
+                            ? AppState.settings-save-status
+                            : (AppState.is-english
+                                ? "Settings are saved to config.toml when you click Save Settings."
+                                : "Cấu hình được lưu vào config.toml khi bấm Lưu cài đặt.");
                         color: AppState.settings-save-status != "" ? Theme.success-text : Theme.text-muted;
                         font-size: Theme.font-xs;
                         vertical-alignment: center;
@@ -1374,7 +1789,7 @@ export component SettingsWindow inherits Window {
                     }
 
                     Button {
-                        text: "Lưu cài đặt";
+                        text: AppState.is-english ? "Save Settings" : "Lưu cài đặt";
                         primary: true;
                         height: 34px;
                         clicked => { AppActions.save-settings(); }
