@@ -22,10 +22,23 @@ $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+function Normalize-FullPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if (-not [string]::IsNullOrWhiteSpace($root) -and ($full.Length -gt $root.Length)) {
+        return $full.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    }
+    return $full
+}
+
 if ([string]::IsNullOrWhiteSpace($SourceDir)) {
     $SourceDir = $scriptDir
 }
-$resolvedSourceDir = (Resolve-Path -LiteralPath $SourceDir).Path
+$resolvedSourceDir = Normalize-FullPath -Path (Resolve-Path -LiteralPath $SourceDir).Path
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
@@ -33,7 +46,7 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     }
     $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\SquareToSearch"
 }
-$resolvedInstallDir = [System.IO.Path]::GetFullPath($InstallDir)
+$resolvedInstallDir = Normalize-FullPath -Path $InstallDir
 
 # Decision 3A: never install CUDA/cuDNN/cuBLAS/cuFFT/cuRAND/cuSOLVER/cuSPARSE/NCCL/NVRTC/TensorRT DLLs.
 $cudaDllPattern = '(cuda|cudnn|cublas|cufft|curand|cusolver|cusparse|nccl|nvrtc|nvinfer|onnxruntime_providers_cuda|onnxruntime_providers_tensorrt)'
@@ -121,7 +134,11 @@ function Copy-DereferencedFile {
         throw "Resolved source file does not exist: '$resolvedSource' (from '$SourcePath')."
     }
 
-    [System.IO.File]::Copy($resolvedSource, $DestinationPath, $true)
+    $normSource = [System.IO.Path]::GetFullPath($resolvedSource)
+    $normDest = [System.IO.Path]::GetFullPath($DestinationPath)
+    if (-not ($normSource -ieq $normDest)) {
+        [System.IO.File]::Copy($resolvedSource, $DestinationPath, $true)
+    }
 
     $copied = Get-Item -LiteralPath $DestinationPath -Force
     if (($copied.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -162,11 +179,20 @@ function Stop-RunningApp {
     foreach ($proc in $remaining) {
         try {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            $null = $proc.WaitForExit(5000)
         } catch {
             # Best-effort stop before replacing binaries.
         }
     }
-    Start-Sleep -Milliseconds 250
+
+    $exitDeadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $exitDeadline) {
+        $stillRunning = @(Get-Process -Name "sts-app" -ErrorAction SilentlyContinue)
+        if ($stillRunning.Count -eq 0) {
+            break
+        }
+        Start-Sleep -Milliseconds 100
+    }
 }
 
 function New-ShortcutFile {

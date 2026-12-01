@@ -23,6 +23,32 @@ $arpRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SquareT
 $runRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $runValueName = "SquareToSearch"
 
+function Normalize-FullPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if (-not [string]::IsNullOrWhiteSpace($root) -and ($full.Length -gt $root.Length)) {
+        return $full.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    }
+    return $full
+}
+
+function Test-IsSameOrSubPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$CandidatePath,
+        [Parameter(Mandatory = $true)][string]$BaseDir
+    )
+
+    $normCandidate = Normalize-FullPath -Path $CandidatePath
+    $normBase = Normalize-FullPath -Path $BaseDir
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $basePrefix = if ($normBase.EndsWith([string]$sep)) { $normBase } else { "$normBase$sep" }
+    return ($normCandidate -ieq $normBase) -or $normCandidate.StartsWith($basePrefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 function Stop-RunningApp {
     $running = @(Get-Process -Name "sts-app" -ErrorAction SilentlyContinue)
     if ($running.Count -eq 0) {
@@ -53,17 +79,26 @@ function Stop-RunningApp {
     foreach ($proc in $remaining) {
         try {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            $null = $proc.WaitForExit(5000)
         } catch {
             # Best-effort stop before removing binaries.
         }
     }
-    Start-Sleep -Milliseconds 250
+
+    $exitDeadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $exitDeadline) {
+        $stillRunning = @(Get-Process -Name "sts-app" -ErrorAction SilentlyContinue)
+        if ($stillRunning.Count -eq 0) {
+            break
+        }
+        Start-Sleep -Milliseconds 100
+    }
 }
 
 # Resolve target install directory.
 $resolvedInstallDir = $null
 if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
-    $resolvedInstallDir = [System.IO.Path]::GetFullPath($InstallDir)
+    $resolvedInstallDir = Normalize-FullPath -Path $InstallDir
 } else {
     $arpInstallLocation = $null
     if (Test-Path -LiteralPath $arpRegPath) {
@@ -74,11 +109,11 @@ if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($arpInstallLocation)) {
-        $resolvedInstallDir = [System.IO.Path]::GetFullPath($arpInstallLocation)
+        $resolvedInstallDir = Normalize-FullPath -Path $arpInstallLocation
     } elseif (Test-Path -LiteralPath (Join-Path $scriptDir "sts-app.exe")) {
-        $resolvedInstallDir = $scriptDir
+        $resolvedInstallDir = Normalize-FullPath -Path $scriptDir
     } elseif (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $resolvedInstallDir = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Programs\SquareToSearch"))
+        $resolvedInstallDir = Normalize-FullPath -Path (Join-Path $env:LOCALAPPDATA "Programs\SquareToSearch")
     }
 }
 
@@ -123,14 +158,41 @@ if (-not [string]::IsNullOrWhiteSpace($desktopDir)) {
 
 # Remove installed application directory cleanly.
 if (-not [string]::IsNullOrWhiteSpace($resolvedInstallDir) -and (Test-Path -LiteralPath $resolvedInstallDir)) {
-    $currentLocation = (Get-Location).Path
-    if ($currentLocation.StartsWith($resolvedInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $fallbackLocation = if (-not [string]::IsNullOrWhiteSpace($env:TEMP) -and (Test-Path -LiteralPath $env:TEMP)) {
-            $env:TEMP
-        } else {
-            Split-Path -Parent $resolvedInstallDir
+    $protectedPaths = New-Object 'System.Collections.Generic.List[string]'
+    $driveRoot = [System.IO.Path]::GetPathRoot($resolvedInstallDir)
+    if (-not [string]::IsNullOrWhiteSpace($driveRoot)) {
+        $protectedPaths.Add((Normalize-FullPath -Path $driveRoot))
+        $protectedPaths.Add(($driveRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)))
+    }
+    foreach ($envName in @("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)")) {
+        $candidate = [Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($candidate)) {
+            $protectedPaths.Add((Normalize-FullPath -Path $candidate))
         }
+    }
+    foreach ($protected in $protectedPaths) {
+        if (-not [string]::IsNullOrWhiteSpace($protected) -and ($resolvedInstallDir -ieq $protected)) {
+            throw "Refusing to recursively delete protected system/user directory: '$resolvedInstallDir'."
+        }
+    }
+
+    $fallbackLocation = if (-not [string]::IsNullOrWhiteSpace($env:TEMP) -and (Test-Path -LiteralPath $env:TEMP) -and (-not (Test-IsSameOrSubPath -CandidatePath $env:TEMP -BaseDir $resolvedInstallDir))) {
+        Normalize-FullPath -Path $env:TEMP
+    } else {
+        $parent = Split-Path -Parent $resolvedInstallDir
+        if (-not [string]::IsNullOrWhiteSpace($parent) -and (Test-Path -LiteralPath $parent)) {
+            Normalize-FullPath -Path $parent
+        } else {
+            [System.IO.Path]::GetPathRoot($resolvedInstallDir)
+        }
+    }
+
+    $psCwd = (Get-Location).Path
+    $win32Cwd = [System.Environment]::CurrentDirectory
+    if ((Test-IsSameOrSubPath -CandidatePath $psCwd -BaseDir $resolvedInstallDir) -or
+        (Test-IsSameOrSubPath -CandidatePath $win32Cwd -BaseDir $resolvedInstallDir)) {
         Set-Location -LiteralPath $fallbackLocation
+        [System.Environment]::CurrentDirectory = $fallbackLocation
     }
 
     Remove-Item -LiteralPath $resolvedInstallDir -Recurse -Force
