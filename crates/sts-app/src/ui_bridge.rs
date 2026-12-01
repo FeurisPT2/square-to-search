@@ -1570,32 +1570,13 @@ pub fn setup_ui_bridge(
         overlay_configurator,
         None,
         None,
-    )
-}
-
-/// Initializes all 6 Slint windows with an optional main-thread [`HotkeyReloader`] invoked when
-/// [`UiEvent::ReloadHotkeys`] arrives.
-pub fn setup_ui_bridge_with_hotkey_reloader(
-    cmd_tx: UnboundedSender<AppCommand>,
-    ui_rx: UnboundedReceiver<UiEvent>,
-    initial_config: &AppConfig,
-    initial_statuses: &[PackInstallStatus],
-    overlay_configurator: Arc<dyn OverlayWindowConfigurator>,
-    hotkey_reloader: Option<HotkeyReloader>,
-) -> anyhow::Result<UiWindows> {
-    setup_ui_bridge_with_hooks(
-        cmd_tx,
-        ui_rx,
-        initial_config,
-        initial_statuses,
-        overlay_configurator,
-        hotkey_reloader,
         None,
     )
 }
 
-/// Initializes all 6 Slint windows with optional main-thread [`HotkeyReloader`] and
-/// [`TrayLanguageUpdater`] hooks.
+/// Initializes all 6 Slint windows with optional main-thread [`HotkeyReloader`],
+/// [`TrayLanguageUpdater`], and startup `initial_hotkey_warning` seeded into readiness state.
+#[allow(clippy::too_many_arguments)]
 pub fn setup_ui_bridge_with_hooks(
     cmd_tx: UnboundedSender<AppCommand>,
     mut ui_rx: UnboundedReceiver<UiEvent>,
@@ -1604,7 +1585,40 @@ pub fn setup_ui_bridge_with_hooks(
     overlay_configurator: Arc<dyn OverlayWindowConfigurator>,
     hotkey_reloader: Option<HotkeyReloader>,
     tray_language_updater: Option<TrayLanguageUpdater>,
+    initial_hotkey_warning: Option<String>,
 ) -> anyhow::Result<UiWindows> {
+    let (windows, bridge_state) = create_windows_and_bridge_state(
+        &cmd_tx,
+        initial_config,
+        initial_statuses,
+        overlay_configurator,
+        hotkey_reloader,
+        tray_language_updater,
+        initial_hotkey_warning,
+    )?;
+
+    tokio::spawn(async move {
+        while let Some(event) = ui_rx.recv().await {
+            let state = bridge_state.clone_shared();
+            let _ = slint::invoke_from_event_loop(move || {
+                state.apply_event(event);
+            });
+        }
+    });
+
+    Ok(windows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_windows_and_bridge_state(
+    cmd_tx: &UnboundedSender<AppCommand>,
+    initial_config: &AppConfig,
+    initial_statuses: &[PackInstallStatus],
+    overlay_configurator: Arc<dyn OverlayWindowConfigurator>,
+    hotkey_reloader: Option<HotkeyReloader>,
+    tray_language_updater: Option<TrayLanguageUpdater>,
+    initial_hotkey_warning: Option<String>,
+) -> anyhow::Result<(UiWindows, UiBridgeState)> {
     let snip_overlay = SnipOverlayWindow::new()?;
     let first_run_ocr = FirstRunOcrWindow::new()?;
     let main_window = MainWindow::new()?;
@@ -1616,6 +1630,10 @@ pub fn setup_ui_bridge_with_hooks(
     let show_wayland_notice = display_server.is_wayland();
     let can_inplace = resolve_effective_live_mode(LiveDisplayMode::InPlace, display_server).mode
         == LiveDisplayMode::InPlace;
+
+    let initial_hk_warn = initial_hotkey_warning
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
 
     for state in [
         snip_overlay.global::<AppState>(),
@@ -1630,6 +1648,17 @@ pub fn setup_ui_bridge_with_hooks(
     }
     let main_state = main_window.global::<AppState>();
     apply_model_statuses_to_app_state(&main_state, initial_statuses, initial_config.ocr.tier);
+    apply_readiness_to_app_state(
+        &main_state,
+        initial_config,
+        initial_statuses,
+        false,
+        false,
+        initial_hk_warn.as_deref(),
+    );
+    if let Some(warning) = initial_hk_warn.as_deref() {
+        main_state.set_settings_save_status(SharedString::from(warning));
+    }
     main_state.set_show_onboarding(!initial_config.onboarding_completed);
     main_state.set_onboarding_step(0);
     main_state.set_settings_active_tab(0);
@@ -1653,7 +1682,7 @@ pub fn setup_ui_bridge_with_hooks(
 
     let last_config = Arc::new(Mutex::new(initial_config.clone()));
     let last_statuses = Arc::new(Mutex::new(initial_statuses.to_vec()));
-    let last_hotkey_warning = Arc::new(Mutex::new(None::<String>));
+    let last_hotkey_warning = Arc::new(Mutex::new(initial_hk_warn));
     let live_runtime = Arc::new(Mutex::new(LiveUiRuntime::default()));
 
     bind_app_actions!(snip_overlay, cmd_tx, main_weak, last_config);
@@ -1663,50 +1692,37 @@ pub fn setup_ui_bridge_with_hooks(
     bind_app_actions!(live_panel, cmd_tx, main_weak, last_config);
     bind_app_actions!(live_controls, cmd_tx, main_weak, last_config);
 
-    tokio::spawn(async move {
-        while let Some(event) = ui_rx.recv().await {
-            let handles = UiWeakHandles {
-                snip: snip_weak.clone(),
-                first_run: first_run_weak.clone(),
-                main_window: main_weak.clone(),
-                live_inplace: live_inplace_weak.clone(),
-                live_panel: live_panel_weak.clone(),
-                live_controls: live_controls_weak.clone(),
-            };
-            let last_cfg = Arc::clone(&last_config);
-            let last_st = Arc::clone(&last_statuses);
-            let last_hk_warn = Arc::clone(&last_hotkey_warning);
-            let live_rt = Arc::clone(&live_runtime);
-            let overlay_cfg = Arc::clone(&overlay_configurator);
-            let hk_reloader = hotkey_reloader.clone();
-            let tray_updater = tray_language_updater.clone();
+    let bridge_state = UiBridgeState {
+        handles: UiWeakHandles {
+            snip: snip_weak,
+            first_run: first_run_weak,
+            main_window: main_weak,
+            live_inplace: live_inplace_weak,
+            live_panel: live_panel_weak,
+            live_controls: live_controls_weak,
+        },
+        last_config,
+        last_statuses,
+        last_hotkey_warning,
+        live_runtime,
+        overlay_configurator,
+        hotkey_reloader,
+        tray_language_updater,
+    };
 
-            let _ = slint::invoke_from_event_loop(move || {
-                apply_ui_event(
-                    event,
-                    &handles,
-                    &last_cfg,
-                    &last_st,
-                    &last_hk_warn,
-                    &live_rt,
-                    &overlay_cfg,
-                    hk_reloader.as_ref(),
-                    tray_updater.as_ref(),
-                );
-            });
-        }
-    });
-
-    Ok(UiWindows {
+    let windows = UiWindows {
         snip_overlay,
         first_run_ocr,
         main_window,
         live_inplace,
         live_panel,
         live_controls,
-    })
+    };
+
+    Ok((windows, bridge_state))
 }
 
+#[derive(Clone)]
 struct UiWeakHandles {
     snip: slint::Weak<SnipOverlayWindow>,
     first_run: slint::Weak<FirstRunOcrWindow>,
@@ -1714,6 +1730,46 @@ struct UiWeakHandles {
     live_inplace: slint::Weak<LiveInPlaceWindow>,
     live_panel: slint::Weak<LivePanelWindow>,
     live_controls: slint::Weak<LiveControlsWindow>,
+}
+
+struct UiBridgeState {
+    handles: UiWeakHandles,
+    last_config: Arc<Mutex<AppConfig>>,
+    last_statuses: Arc<Mutex<Vec<PackInstallStatus>>>,
+    last_hotkey_warning: Arc<Mutex<Option<String>>>,
+    live_runtime: Arc<Mutex<LiveUiRuntime>>,
+    overlay_configurator: Arc<dyn OverlayWindowConfigurator>,
+    hotkey_reloader: Option<HotkeyReloader>,
+    tray_language_updater: Option<TrayLanguageUpdater>,
+}
+
+impl UiBridgeState {
+    fn clone_shared(&self) -> Self {
+        Self {
+            handles: self.handles.clone(),
+            last_config: Arc::clone(&self.last_config),
+            last_statuses: Arc::clone(&self.last_statuses),
+            last_hotkey_warning: Arc::clone(&self.last_hotkey_warning),
+            live_runtime: Arc::clone(&self.live_runtime),
+            overlay_configurator: Arc::clone(&self.overlay_configurator),
+            hotkey_reloader: self.hotkey_reloader.clone(),
+            tray_language_updater: self.tray_language_updater.clone(),
+        }
+    }
+
+    fn apply_event(&self, event: UiEvent) {
+        apply_ui_event(
+            event,
+            &self.handles,
+            &self.last_config,
+            &self.last_statuses,
+            &self.last_hotkey_warning,
+            &self.live_runtime,
+            &self.overlay_configurator,
+            self.hotkey_reloader.as_ref(),
+            self.tray_language_updater.as_ref(),
+        );
+    }
 }
 
 fn update_all_live_states<F>(handles: &UiWeakHandles, mut f: F)
@@ -2742,6 +2798,110 @@ mod tests {
         assert!(row.has_stroke);
         assert_eq!(row.stroke_color, rgba_to_slint_color([255, 255, 255, 255]));
         assert!((row.stroke_width - 4.5).abs() < f32::EPSILON);
+
+        Ok(())
+    }
+
+    #[test]
+    fn startup_hotkey_warning_persists_across_readiness_refreshes_until_reloaded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_platform::overlay::NativeOverlayConfigurator;
+
+        ensure_headless_platform();
+
+        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let initial_config = AppConfig {
+            ui_language: UiLanguage::English,
+            onboarding_completed: true,
+            ..AppConfig::default()
+        };
+        let startup_warning = "Alt+Q is already used by another app".to_owned();
+        let reloader: HotkeyReloader = Arc::new(|_hotkeys, _lang| None);
+        let (windows, bridge_state) = create_windows_and_bridge_state(
+            &cmd_tx,
+            &initial_config,
+            &[],
+            Arc::new(NativeOverlayConfigurator::new()),
+            Some(reloader),
+            None,
+            Some(startup_warning.clone()),
+        )?;
+
+        let main_state = windows.main_window.global::<AppState>();
+        assert_eq!(
+            main_state.get_hotkey_status_summary().as_str(),
+            startup_warning
+        );
+        assert_eq!(
+            main_state.get_settings_save_status().as_str(),
+            startup_warning
+        );
+
+        // Subsequent readiness refreshes (SettingsSaved, KeyringStatusUpdated, ModelPacksUpdated)
+        // must NOT revert hotkey_status_summary back to "All hotkeys ready".
+        bridge_state.apply_event(UiEvent::SettingsSaved {
+            config: Box::new(initial_config.clone()),
+            status_text: "Saved settings to config.toml.".to_owned(),
+        });
+        assert_eq!(
+            main_state.get_hotkey_status_summary().as_str(),
+            startup_warning
+        );
+        assert_eq!(
+            main_state.get_settings_save_status().as_str(),
+            "Saved settings to config.toml."
+        );
+
+        bridge_state.apply_event(UiEvent::KeyringStatusUpdated {
+            has_gemini: false,
+            has_openai: false,
+            has_deepl: false,
+            ai_provider_configured: false,
+            status_text: String::new(),
+        });
+        assert_eq!(
+            main_state.get_hotkey_status_summary().as_str(),
+            startup_warning
+        );
+
+        bridge_state.apply_event(UiEvent::ModelPacksUpdated(Vec::new()));
+        assert_eq!(
+            main_state.get_hotkey_status_summary().as_str(),
+            startup_warning
+        );
+
+        bridge_state.apply_event(UiEvent::ShowSettings {
+            tab: 0,
+            config: Box::new(initial_config.clone()),
+            model_statuses: Vec::new(),
+            show_wayland_notice: false,
+            has_gemini_key: false,
+            has_openai_key: false,
+            has_deepl_key: false,
+        });
+        assert_eq!(
+            main_state.get_hotkey_status_summary().as_str(),
+            startup_warning
+        );
+
+        // ReloadHotkeys returning None clears last_hotkey_warning back to ready text.
+        bridge_state.apply_event(UiEvent::ReloadHotkeys(initial_config.hotkeys));
+        assert_eq!(
+            main_state.get_hotkey_status_summary().as_str(),
+            i18n::hotkey_all_ready(UiLanguage::English)
+        );
+        let cleared_guard = bridge_state
+            .last_hotkey_warning
+            .lock()
+            .map_err(|_| "lock poisoned")?;
+        assert!(cleared_guard.is_none());
+        drop(cleared_guard);
+
+        bridge_state.apply_event(UiEvent::ModelPacksUpdated(Vec::new()));
+        assert_eq!(
+            main_state.get_hotkey_status_summary().as_str(),
+            i18n::hotkey_all_ready(UiLanguage::English)
+        );
 
         Ok(())
     }

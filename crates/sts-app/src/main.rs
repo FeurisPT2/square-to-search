@@ -579,14 +579,8 @@ fn main() -> anyhow::Result<()> {
         overlay_configurator,
         Some(hotkey_reloader),
         Some(tray_language_updater),
+        hotkey_warning.clone(),
     )?;
-
-    if let Some(warning) = hotkey_warning.as_deref() {
-        windows
-            .main_window
-            .global::<AppState>()
-            .set_settings_save_status(warning.into());
-    }
 
     let has_gemini = initial_secrets
         .gemini_api_key

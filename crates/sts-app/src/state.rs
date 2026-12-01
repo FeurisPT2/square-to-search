@@ -1329,71 +1329,15 @@ impl AppController {
                 mut updated_config,
             } => {
                 updated_config.onboarding_completed = true;
-                match self.services.config_store.save(&updated_config) {
-                    Ok(()) => {
-                        let lang_changed = self.config.ui_language != updated_config.ui_language;
-                        let autostart_changed = self.config.autostart != updated_config.autostart;
-                        let translate_changed = self.config.translate != updated_config.translate;
-                        let device_changed = self.config.ocr.device != updated_config.ocr.device;
-
-                        self.config = updated_config.clone();
-                        self.active_snip_pack = self.config.ocr.snip_pack;
-                        if translate_changed {
-                            self.services.translation_cache.lock().await.clear();
-                        }
-                        if device_changed {
-                            self.services
-                                .ocr
-                                .reconfigure_device(updated_config.ocr.device)
-                                .await;
-                        }
-                        let fallback_notice = self.reload_providers(true).await;
-
-                        if autostart_changed || updated_config.autostart {
-                            self.sync_autostart_setting(updated_config.autostart);
-                        }
-
-                        let lang = self.config.ui_language;
-                        let _ = self.ui_tx.send(UiEvent::SettingsSaved {
-                            config: Box::new(updated_config.clone()),
-                            status_text: bi(
-                                lang,
-                                "Đã lưu cài đặt vào config.toml.",
-                                "Saved settings to config.toml.",
-                            )
-                            .to_owned(),
-                        });
-                        if lang_changed {
-                            let _ = self.ui_tx.send(UiEvent::UpdateTrayLanguage(lang));
-                        }
-                        let statuses = self
-                            .services
-                            .model_store
-                            .list_statuses(&self.services.model_manifest);
-                        let _ = self.ui_tx.send(UiEvent::ModelPacksUpdated(statuses));
-                        if let Some(message) = fallback_notice {
-                            let _ = self.ui_tx.send(UiEvent::ShowToast { message });
-                        }
-
-                        if launch_snip {
-                            let _ = self.ui_tx.send(UiEvent::HideMainWindow);
-                            tokio::time::sleep(Duration::from_millis(160)).await;
-                            self.trigger_square_to_search().await;
-                        } else {
-                            let _ = self.ui_tx.send(UiEvent::ShowMainWindow {
-                                tab: Some(0),
-                                onboarding: false,
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        let lang = self.config.ui_language;
-                        tracing::warn!(error = %err, "failed to persist onboarding config");
-                        let _ = self.ui_tx.send(UiEvent::ShowToast {
-                            message: format!(
-                                "{}: {err}",
-                                bi(lang, "Lỗi lưu cài đặt", "Failed to save settings")
-                            ),
+                if self.persist_updated_config(updated_config, false).await {
+                    if launch_snip {
+                        let _ = self.ui_tx.send(UiEvent::HideMainWindow);
+                        tokio::time::sleep(Duration::from_millis(160)).await;
+                        self.trigger_square_to_search().await;
+                    } else {
+                        let _ = self.ui_tx.send(UiEvent::ShowMainWindow {
+                            tab: Some(0),
+                            onboarding: false,
                         });
                     }
                 }
@@ -1449,102 +1393,9 @@ impl AppController {
                 self.apply_live_render_pref_change(self.config.live.backdrop_mode, next_auto);
             }
 
-            AppCommand::SaveSettings(updated) => match self.services.config_store.save(&updated) {
-                Ok(()) => {
-                    let lang_changed = self.config.ui_language != updated.ui_language;
-                    let autostart_changed = self.config.autostart != updated.autostart;
-                    let translate_changed = self.config.translate != updated.translate;
-                    let hotkeys_changed = self.config.hotkeys != updated.hotkeys;
-                    let device_changed = self.config.ocr.device != updated.ocr.device;
-                    let render_prefs_changed = self.config.live.backdrop_mode
-                        != updated.live.backdrop_mode
-                        || self.config.live.auto_match_font != updated.live.auto_match_font;
-                    let live_restart_needed = self.live_session.is_some()
-                        && (translate_changed
-                            || device_changed
-                            || lang_changed
-                            || self.config.live.ocr_mode != updated.live.ocr_mode
-                            || self.config.live.max_ocr_dim != updated.live.max_ocr_dim
-                            || self.config.live.source_lang != updated.live.source_lang
-                            || self.config.live.target_lang != updated.live.target_lang
-                            || self.config.live.reading_direction
-                                != updated.live.reading_direction
-                            || self.config.live.debounce_ms != updated.live.debounce_ms
-                            || (self.config.live.overlay_font_size
-                                - updated.live.overlay_font_size)
-                                .abs()
-                                > f32::EPSILON
-                            || self.config.live.display_mode != updated.live.display_mode
-                            || self.config.ocr.live_pack != updated.ocr.live_pack
-                            || self.config.ocr.tier != updated.ocr.tier);
-
-                    self.config = updated.clone();
-                    self.active_snip_pack = self.config.ocr.snip_pack;
-                    if translate_changed {
-                        self.services.translation_cache.lock().await.clear();
-                    }
-                    if device_changed {
-                        self.services
-                            .ocr
-                            .reconfigure_device(updated.ocr.device)
-                            .await;
-                    }
-                    let fallback_notice = self.reload_providers(true).await;
-
-                    if autostart_changed || updated.autostart {
-                        self.sync_autostart_setting(updated.autostart);
-                    }
-
-                    tracing::info!(
-                        device = ?updated.ocr.device,
-                        hotkeys_changed,
-                        device_changed,
-                        "saved settings to config.toml"
-                    );
-                    let lang = self.config.ui_language;
-                    let _ = self.ui_tx.send(UiEvent::SettingsSaved {
-                        config: Box::new(updated.clone()),
-                        status_text: bi(
-                            lang,
-                            "Đã lưu cài đặt vào config.toml.",
-                            "Saved settings to config.toml.",
-                        )
-                        .to_owned(),
-                    });
-                    let statuses = self
-                        .services
-                        .model_store
-                        .list_statuses(&self.services.model_manifest);
-                    let _ = self.ui_tx.send(UiEvent::ModelPacksUpdated(statuses));
-                    if lang_changed {
-                        let _ = self.ui_tx.send(UiEvent::UpdateTrayLanguage(lang));
-                    }
-                    if hotkeys_changed {
-                        let _ = self.ui_tx.send(UiEvent::ReloadHotkeys(updated.hotkeys));
-                    }
-                    if live_restart_needed {
-                        self.restart_active_live_session();
-                    } else if render_prefs_changed && let Some(session) = &self.live_session {
-                        session.handle.update_render_prefs(
-                            self.config.live.backdrop_mode,
-                            self.config.live.auto_match_font,
-                        );
-                    }
-                    if let Some(message) = fallback_notice {
-                        let _ = self.ui_tx.send(UiEvent::ShowToast { message });
-                    }
-                }
-                Err(err) => {
-                    let lang = self.config.ui_language;
-                    tracing::warn!(error = %err, "failed to save settings");
-                    let _ = self.ui_tx.send(UiEvent::ShowToast {
-                        message: format!(
-                            "{}: {err}",
-                            bi(lang, "Lỗi lưu cài đặt", "Failed to save settings")
-                        ),
-                    });
-                }
-            },
+            AppCommand::SaveSettings(updated) => {
+                let _ = self.persist_updated_config(updated, true).await;
+            }
 
             AppCommand::SaveApiKey { slot, value } => {
                 let lang = self.config.ui_language;
@@ -2250,23 +2101,149 @@ impl AppController {
         }
     }
 
-    fn sync_autostart_setting(&self, enabled: bool) {
+    fn reconcile_autostart_before_save(
+        &self,
+        updated: &mut AppConfig,
+        previous_autostart: bool,
+    ) -> Option<String> {
+        if previous_autostart == updated.autostart {
+            return None;
+        }
         if let Some(syncer) = &self.services.autostart_syncer
-            && let Err(err) = syncer(enabled)
+            && let Err(err) = syncer(updated.autostart)
         {
+            let lang = updated.ui_language;
+            tracing::warn!(
+                requested = updated.autostart,
+                previous = previous_autostart,
+                error = %err,
+                "failed to sync OS login autostart; rolling back autostart flag"
+            );
+            updated.autostart = previous_autostart;
+            return Some(format!(
+                "{}: {err}",
+                bi(
+                    lang,
+                    "Không thể cập nhật tự khởi động cùng hệ thống",
+                    "Failed to update login autostart",
+                )
+            ));
+        }
+        None
+    }
+
+    async fn persist_updated_config(
+        &mut self,
+        mut updated: AppConfig,
+        reload_hotkeys_and_live: bool,
+    ) -> bool {
+        let previous_autostart = self.config.autostart;
+        let autostart_warning =
+            self.reconcile_autostart_before_save(&mut updated, previous_autostart);
+
+        if let Err(err) = self.services.config_store.save(&updated) {
+            if autostart_warning.is_none()
+                && previous_autostart != updated.autostart
+                && let Some(syncer) = &self.services.autostart_syncer
+            {
+                let _ = syncer(previous_autostart);
+            }
             let lang = self.config.ui_language;
-            tracing::warn!(enabled, error = %err, "failed to sync OS login autostart");
+            tracing::warn!(error = %err, "failed to save settings");
             let _ = self.ui_tx.send(UiEvent::ShowToast {
                 message: format!(
                     "{}: {err}",
-                    bi(
-                        lang,
-                        "Không thể cập nhật tự khởi động cùng hệ thống",
-                        "Failed to update login autostart",
-                    )
+                    bi(lang, "Lỗi lưu cài đặt", "Failed to save settings")
                 ),
             });
+            return false;
         }
+
+        let lang_changed = self.config.ui_language != updated.ui_language;
+        let translate_changed = self.config.translate != updated.translate;
+        let hotkeys_changed = reload_hotkeys_and_live && self.config.hotkeys != updated.hotkeys;
+        let device_changed = self.config.ocr.device != updated.ocr.device;
+        let render_prefs_changed = reload_hotkeys_and_live
+            && (self.config.live.backdrop_mode != updated.live.backdrop_mode
+                || self.config.live.auto_match_font != updated.live.auto_match_font);
+        let live_restart_needed = reload_hotkeys_and_live
+            && self.live_session.is_some()
+            && (translate_changed
+                || device_changed
+                || lang_changed
+                || self.config.live.ocr_mode != updated.live.ocr_mode
+                || self.config.live.max_ocr_dim != updated.live.max_ocr_dim
+                || self.config.live.source_lang != updated.live.source_lang
+                || self.config.live.target_lang != updated.live.target_lang
+                || self.config.live.reading_direction != updated.live.reading_direction
+                || self.config.live.debounce_ms != updated.live.debounce_ms
+                || (self.config.live.overlay_font_size - updated.live.overlay_font_size).abs()
+                    > f32::EPSILON
+                || self.config.live.display_mode != updated.live.display_mode
+                || self.config.ocr.live_pack != updated.ocr.live_pack
+                || self.config.ocr.tier != updated.ocr.tier);
+
+        self.config = updated.clone();
+        self.active_snip_pack = self.config.ocr.snip_pack;
+        if translate_changed {
+            self.services.translation_cache.lock().await.clear();
+        }
+        if device_changed {
+            self.services
+                .ocr
+                .reconfigure_device(updated.ocr.device)
+                .await;
+        }
+        let fallback_notice = self.reload_providers(true).await;
+
+        tracing::info!(
+            device = ?updated.ocr.device,
+            hotkeys_changed,
+            device_changed,
+            "saved settings to config.toml"
+        );
+        let lang = self.config.ui_language;
+        let status_text = autostart_warning.clone().unwrap_or_else(|| {
+            bi(
+                lang,
+                "Đã lưu cài đặt vào config.toml.",
+                "Saved settings to config.toml.",
+            )
+            .to_owned()
+        });
+        let _ = self.ui_tx.send(UiEvent::SettingsSaved {
+            config: Box::new(updated.clone()),
+            status_text,
+        });
+        let statuses = self
+            .services
+            .model_store
+            .list_statuses(&self.services.model_manifest);
+        let _ = self.ui_tx.send(UiEvent::ModelPacksUpdated(statuses));
+        if lang_changed {
+            let _ = self.ui_tx.send(UiEvent::UpdateTrayLanguage(lang));
+        }
+        if hotkeys_changed {
+            let _ = self.ui_tx.send(UiEvent::ReloadHotkeys(updated.hotkeys));
+        }
+        if live_restart_needed {
+            self.restart_active_live_session();
+        } else if render_prefs_changed && let Some(session) = &self.live_session {
+            session.handle.update_render_prefs(
+                self.config.live.backdrop_mode,
+                self.config.live.auto_match_font,
+            );
+        }
+        let notices: Vec<String> = [autostart_warning, fallback_notice]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !notices.is_empty() {
+            let _ = self.ui_tx.send(UiEvent::ShowToast {
+                message: notices.join(" | "),
+            });
+        }
+        true
     }
 
     fn apply_live_render_pref_change(
@@ -3308,6 +3285,258 @@ mod tests {
             .load_or_default()?
             .into_config();
         assert!(!persisted2.live.auto_match_font);
+
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn autostart_sync_failure_rolls_back_config_and_surfaces_warning_after_settings_saved()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let failing_syncer: AutostartSyncer = Arc::new(|_enabled| {
+            Err(sts_platform::PlatformError::AutostartFailed(
+                "registry denied".to_owned(),
+            ))
+        });
+
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(Vec::new()));
+        let translator = Arc::new(TestCountingTranslator::new());
+        let services =
+            build_test_services(dir.path(), capturer, ocr, translator, Some(failing_syncer));
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        let onboarding_cfg = AppConfig {
+            ui_language: UiLanguage::English,
+            autostart: true,
+            ..AppConfig::default()
+        };
+        cmd_tx.send(AppCommand::CompleteOnboarding {
+            launch_snip: false,
+            updated_config: onboarding_cfg,
+        })?;
+
+        let mut onboarding_events = Vec::new();
+        for _ in 0..8 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx.recv())
+                .await?
+                .ok_or("channel closed")?;
+            let done = matches!(ev, UiEvent::ShowToast { .. });
+            onboarding_events.push(ev);
+            if done {
+                break;
+            }
+        }
+        let saved_idx = onboarding_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::SettingsSaved { .. }))
+            .ok_or("expected SettingsSaved during CompleteOnboarding")?;
+        let toast_idx = onboarding_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::ShowToast { .. }))
+            .ok_or("expected ShowToast after SettingsSaved during CompleteOnboarding")?;
+        assert!(
+            toast_idx > saved_idx,
+            "autostart warning toast must arrive after SettingsSaved so status is not overwritten"
+        );
+        if let UiEvent::SettingsSaved { config, .. } = &onboarding_events[saved_idx] {
+            assert!(!config.autostart, "failed autostart sync must roll back");
+        }
+        if let UiEvent::ShowToast { message } = &onboarding_events[toast_idx] {
+            assert!(
+                message.contains("registry denied"),
+                "expected autostart error detail in toast, got {message}"
+            );
+        }
+
+        let persisted_after_onboarding = ConfigStore::new(dir.path().join("config.toml"))
+            .load_or_default()?
+            .into_config();
+        assert!(persisted_after_onboarding.onboarding_completed);
+        assert!(!persisted_after_onboarding.autostart);
+
+        while ui_rx.try_recv().is_ok() {}
+
+        let updated = AppConfig {
+            onboarding_completed: true,
+            ui_language: UiLanguage::English,
+            autostart: true,
+            ..AppConfig::default()
+        };
+        cmd_tx.send(AppCommand::SaveSettings(updated))?;
+
+        let mut save_events = Vec::new();
+        for _ in 0..8 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(2), ui_rx.recv())
+                .await?
+                .ok_or("channel closed")?;
+            let done = matches!(ev, UiEvent::ShowToast { .. });
+            save_events.push(ev);
+            if done {
+                break;
+            }
+        }
+        let save_idx = save_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::SettingsSaved { .. }))
+            .ok_or("expected SettingsSaved during SaveSettings")?;
+        let save_toast_idx = save_events
+            .iter()
+            .position(|e| matches!(e, UiEvent::ShowToast { .. }))
+            .ok_or("expected ShowToast after SettingsSaved during SaveSettings")?;
+        assert!(save_toast_idx > save_idx);
+        if let UiEvent::SettingsSaved { config, .. } = &save_events[save_idx] {
+            assert!(!config.autostart, "SaveSettings must roll back autostart");
+        }
+
+        let persisted_after_save = ConfigStore::new(dir.path().join("config.toml"))
+            .load_or_default()?
+            .into_config();
+        assert!(!persisted_after_save.autostart);
+
+        cmd_tx.send(AppCommand::Quit)?;
+        let _ = handle.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn save_settings_restarts_active_live_session_on_live_config_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sts_core::types::LiveDisplayMode;
+
+        struct TestStubProviderBuilder {
+            translator: Arc<dyn Translator>,
+        }
+
+        impl ProviderBuilder for TestStubProviderBuilder {
+            fn build_translator(
+                &self,
+                _config: &sts_core::config::TranslateConfig,
+                _secrets: &sts_translate::ProviderSecrets,
+                _cache: Arc<AsyncMutex<TranslationCache>>,
+            ) -> Result<Arc<dyn Translator>, sts_translate::TranslateError> {
+                Ok(Arc::clone(&self.translator))
+            }
+
+            fn build_vision_ai(
+                &self,
+                _config: &sts_core::config::TranslateConfig,
+                _secrets: &sts_translate::ProviderSecrets,
+            ) -> Result<
+                Option<Arc<dyn sts_translate::VisionAiProvider>>,
+                sts_translate::TranslateError,
+            > {
+                Ok(None)
+            }
+        }
+
+        tokio::time::pause();
+
+        let dir = tempfile::TempDir::new()?;
+        let capturer = Arc::new(TestCaptureSpy::new(200, 120));
+        let ocr = Arc::new(TestStubOcr::with_lines(vec![OcrLine {
+            bbox: PhysicalRect {
+                x: 20,
+                y: 20,
+                width: 80,
+                height: 30,
+            },
+            text: "HELLO!".to_owned(),
+            confidence: 0.99,
+            is_vertical: false,
+        }]));
+        let translator = Arc::new(TestCountingTranslator::new());
+
+        let mut services = build_test_services(
+            dir.path(),
+            Arc::clone(&capturer) as Arc<dyn ScreenCapturer>,
+            Arc::clone(&ocr) as Arc<dyn OcrEngine>,
+            Arc::clone(&translator) as Arc<dyn Translator>,
+            None,
+        );
+        services.provider_builder = Arc::new(TestStubProviderBuilder {
+            translator: Arc::clone(&translator) as Arc<dyn Translator>,
+        });
+        let pack_dir = services
+            .model_store
+            .pack_dir(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::create_dir_all(&pack_dir)?;
+        let paths = services
+            .model_store
+            .pack_paths(OcrLanguagePack::CjkEn, OcrModelTier::Mobile);
+        std::fs::write(&paths.det, b"det")?;
+        std::fs::write(&paths.rec, b"rec")?;
+        std::fs::write(&paths.dict, b"dict")?;
+
+        let (cmd_tx, mut ui_rx, handle) = AppController::spawn(services)?;
+
+        cmd_tx.send(AppCommand::ToggleLiveTranslate)?;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        let _ = ui_rx.try_recv()?;
+
+        cmd_tx.send(AppCommand::ConfirmLiveRegion(LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 120.0,
+        }))?;
+        let mut initial_blocks = false;
+        for _ in 0..24 {
+            tokio::time::advance(std::time::Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                if matches!(ev, UiEvent::LiveBlocksUpdated { .. }) {
+                    initial_blocks = true;
+                }
+            }
+            if initial_blocks {
+                break;
+            }
+        }
+        assert!(initial_blocks);
+        assert_eq!(translator.call_count(), 1);
+        while ui_rx.try_recv().is_ok() {}
+
+        let mut updated = AppConfig::default();
+        updated.live.display_mode = LiveDisplayMode::FloatingPanel;
+        updated.live.target_lang = "en".to_owned();
+        cmd_tx.send(AppCommand::SaveSettings(updated))?;
+
+        let mut restarted_mode = None;
+        let mut saw_new_blocks = false;
+        for _ in 0..24 {
+            tokio::time::advance(std::time::Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+            while let Ok(ev) = ui_rx.try_recv() {
+                match ev {
+                    UiEvent::LiveSessionStarted { display_mode, .. } => {
+                        restarted_mode = Some(display_mode);
+                    }
+                    UiEvent::LiveBlocksUpdated { blocks, .. } if !blocks.is_empty() => {
+                        saw_new_blocks = true;
+                    }
+                    _ => {}
+                }
+            }
+            if restarted_mode.is_some() && saw_new_blocks {
+                break;
+            }
+        }
+
+        assert_eq!(restarted_mode, Some(LiveDisplayMode::FloatingPanel));
+        assert!(
+            saw_new_blocks,
+            "restarted Live session should emit new blocks"
+        );
+        assert!(
+            translator.call_count() >= 2,
+            "restarted Live session should re-run pipeline with updated config"
+        );
 
         cmd_tx.send(AppCommand::Quit)?;
         let _ = handle.await;

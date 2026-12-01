@@ -28,5 +28,5 @@ pub use ui_bridge::{
     live_backdrop_mode_to_index, live_blocks_to_rows, live_display_mode_to_id,
     live_ocr_mode_from_index, live_ocr_mode_to_index, max_ocr_dim_from_index, max_ocr_dim_to_index,
     read_config_from_app_state, rgba_to_slint_color, setup_ui_bridge, setup_ui_bridge_with_hooks,
-    setup_ui_bridge_with_hotkey_reloader, show_and_focus_main_window,
+    show_and_focus_main_window,
 };
